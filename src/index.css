@@ -1,0 +1,110 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --surface-canvas: #F6F5F0;
+    --surface-paper: #FFFEFB;
+    --surface-panel: #FFFFFF;
+    --surface-muted: #EFECE4;
+    --ink-primary: #1C1F24;
+    --ink-secondary: #4A515B;
+    --ink-muted: #707884;
+    --border-hairline: #E3E0D7;
+    --brand-crimson: #9B1C2E;
+    --brand-crimson-dark: #7A1322;
+    --status-verified: #15803D;
+    --status-warning: #B45309;
+    --status-error: #B91C1C;
+    --status-info: #1D4ED8;
+  }
+
+  body {
+    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    background-color: var(--surface-canvas);
+    color: var(--ink-primary);
+  }
+}
+
+.font-manuscript {
+  font-family: 'Source Serif 4', Georgia, 'Times New Roman', serif;
+  font-optical-sizing: auto;
+}
+
+.font-mono-code {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* Editorial manuscript highlight marks */
+.hl-quote-sci {
+  background-color: #FEE2E2;
+  color: #7F1D1D;
+  border-bottom: 2px solid #DC2626;
+  padding: 0 2px;
+  border-radius: 2px;
+}
+
+.hl-quote-bible {
+  background-color: #DCFCE7;
+  color: #14532D;
+  border-bottom: 2px dashed #16A34A;
+  padding: 0 2px;
+  border-radius: 2px;
+}
+
+.hl-citation-ok {
+  background-color: #EFF6FF;
+  color: #1E40AF;
+  border-bottom: 1.5px solid #93C5FD;
+  padding: 0 2px;
+  border-radius: 2px;
+}
+
+.hl-citation-err {
+  background-color: #FEF2F2;
+  color: #991B1B;
+  text-decoration: underline wavy #DC2626;
+  padding: 0 2px;
+  border-radius: 2px;
+}
+
+.hl-integrity {
+  background-color: #FFEDD5;
+  color: #9A3412;
+  border-bottom: 2px solid #EA580C;
+  padding: 0 2px;
+  border-radius: 2px;
+}
+
+.hl-cliche {
+  background-color: #FEF9C3;
+  color: #854D0E;
+  border-bottom: 1.5px dotted #CA8A04;
+  padding: 0 2px;
+  border-radius: 2px;
+}
+
+.hl-artifact {
+  background-color: #FCE7F3;
+  color: #9D174D;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 0.75em;
+  padding: 0 4px;
+  border-radius: 3px;
+  border: 1px solid #F9A8D4;
+}
+
+/* Refined thin scrollbars for 3-column workbench */
+.workbench-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.workbench-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.workbench-scroll::-webkit-scrollbar-thumb {
+  background: #D6D2C7;
+  border-radius: 999px;
+}
+.workbench-scroll::-webkit-scrollbar-thumb:hover {
+  background: #B8B2A4;
+}
