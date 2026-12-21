@@ -104,6 +104,7 @@ export default function App() {
   const [showRubric, setShowRubric] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [uploadError, setUploadError] = useState('');
+  const [uploadProgress, setUploadProgress] = useState('');
 
   const [verifyingByStudent, setVerifyingByStudent] = useState({});
   const [geminiLoadingId, setGeminiLoadingId] = useState(null);
@@ -138,13 +139,16 @@ export default function App() {
   const handleUploadFiles = async (files) => {
     setIsUploading(true);
     setUploadError('');
+    let usedOcr = false;
     try {
       const parsedRecords = [];
       const failures = [];
       // A file that cannot be read is reported and skipped; the rest of the batch still loads
       for (const file of files) {
         try {
-          const parsed = await parseUploadedFile(file);
+          setUploadProgress(`Reading "${file.name}"…`);
+          const parsed = await parseUploadedFile(file, { onProgress: setUploadProgress });
+          if (parsed.metadata?.textSource === 'ocr') usedOcr = true;
           const withId = {
             ...parsed,
             id: `paper-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -163,6 +167,9 @@ export default function App() {
       setUploadError(err?.message || 'Failed to parse one or more documents.');
     } finally {
       setIsUploading(false);
+      setUploadProgress('');
+      // Page reading keeps its OCR workers (and their memory) only for the batch
+      if (usedOcr) import('./utils/pageOcr.js').then((m) => m.releaseOcr());
     }
   };
 
@@ -360,6 +367,7 @@ export default function App() {
           config={config}
           isUploading={isUploading}
           uploadError={uploadError}
+          uploadProgress={uploadProgress}
           onSelectStudent={setSelectedId}
           onUploadFiles={handleUploadFiles}
           onRenameStudent={handleRenameStudent}

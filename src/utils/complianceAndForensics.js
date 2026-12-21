@@ -400,7 +400,8 @@ export function analyzeFileForensics(metadata = {}, fullText = '', manuscriptWor
   const emDashPer1000 = manuscriptWordCount > 0 ? Math.round((emDashes / manuscriptWordCount) * 10000) / 10 : 0;
 
   const typographyNotes = [];
-  if (straightDouble > 0 && curlyDouble > 0) {
+  // OCR cannot reliably tell straight from curly quote marks, so the mix is not a signal for papers read from pictures
+  if (straightDouble > 0 && curlyDouble > 0 && metadata?.textSource !== 'ocr') {
     typographyNotes.push({
       kind: 'mixed_quotes',
       detail: `Mixed straight (${straightDouble}) and curly/smart (${curlyDouble}) quotation marks, suggesting pasted passages from mixed sources.`,

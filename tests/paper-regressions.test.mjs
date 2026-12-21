@@ -11,7 +11,6 @@ import {
   buildPdfParagraphs,
   extractPdfFillRects,
   pageHasImage,
-  unreadablePdfMessage,
   detectStudentName,
   detectPaperTitle,
   parseDocxDocumentXml,
@@ -644,28 +643,8 @@ test('Quotes: a scientific quote is credited to the citation that follows it, no
   assert.deepEqual(scientificQuotes.map((q) => q.associatedSource), ['Reyes et al., 2024']);
 });
 
-test('PDFs: a Turnitin similarity report or a PDF of page pictures gets a clear message instead of a grade', async () => {
+test('PDFs: pages that are pictures are detected', async () => {
   const { OPS } = await import('pdfjs-dist/legacy/build/pdf.mjs');
   assert.equal(pageHasImage({ fnArray: [OPS.save, OPS.paintImageXObject, OPS.restore] }, OPS), true);
   assert.equal(pageHasImage({ fnArray: [OPS.beginText, OPS.showText, OPS.endText] }, OPS), false);
-
-  // Cover page with submission details, ten pages that are pictures (a few match numbers as text), originality report
-  const pictures = Array.from({ length: 10 }, (_, i) => ({ hasImage: true, textChars: i % 3 }));
-  const report = [{ hasImage: false, textChars: 185 }, ...pictures, { hasImage: false, textChars: 1000 }, { hasImage: false, textChars: 250 }];
-  const reportText = 'Paper title by Sam Park Submission date: 1-Dec-2026 Submission ID: 1234567 Word count: 2400 … ORIGINALITY REPORT 12% SIMILARITY INDEX PRIMARY SOURCES';
-  const turnitin = unreadablePdfMessage({ fileName: 'report.pdf', pages: report, text: reportText });
-  assert.match(turnitin, /Turnitin similarity report/);
-  assert.match(turnitin, /pages are pictures/);
-  assert.match(turnitin, /originally submitted/);
-
-  // A scanned paper with no text layer
-  assert.match(unreadablePdfMessage({ fileName: 'scan.pdf', pages: pictures, text: '' }), /pages saved as pictures/);
-
-  // A normal paper, and one with a single figure page, are read as usual
-  const textPages = Array.from({ length: 10 }, () => ({ hasImage: false, textChars: 1700 }));
-  assert.equal(unreadablePdfMessage({ fileName: 'paper.pdf', pages: textPages, text: 'Abstract …' }), null);
-  assert.equal(
-    unreadablePdfMessage({ fileName: 'paper.pdf', pages: [...textPages, { hasImage: true, textChars: 40 }], text: 'Abstract …' }),
-    null,
-  );
 });

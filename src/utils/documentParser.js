@@ -81,7 +81,8 @@ export function parseDocxDocumentXml(documentXml) {
 
     // Check paragraph-level shading
     let highlightColor = null;
-    const pShd = pBody.match(/<w:pPr>[\s\S]*?<w:shd\b[^>]*w:fill="([^"]+)"[\s\S]*?<\/w:pPr>/);
+    const pPrBody = (pBody.match(/<w:pPr>([\s\S]*?)<\/w:pPr>/) || [])[1] || '';
+    const pShd = pPrBody.replace(/<w:rPr>[\s\S]*?<\/w:rPr>/g, '').match(/<w:shd\b[^>]*w:fill="([^"]+)"/);
     if (pShd && pShd[1] && pShd[1].toLowerCase() !== 'auto' && pShd[1].toLowerCase() !== 'ffffff') {
       highlightColor = pShd[1];
     }
@@ -107,14 +108,10 @@ export function parseDocxDocumentXml(documentXml) {
       const isBold = Boolean(boldMatch && boldMatch[1] !== '0' && boldMatch[1] !== 'false');
 
       const hlMatch = rPr.match(/<w:highlight\b[^>]*w:val="([^"]+)"/);
-      if (!highlightColor && hlMatch && hlMatch[1] && hlMatch[1] !== 'none') {
-        highlightColor = hlMatch[1];
-      }
-
       const shdMatch = rPr.match(/<w:shd\b[^>]*w:fill="([^"]+)"/);
-      if (!highlightColor && shdMatch && shdMatch[1] && shdMatch[1].toLowerCase() !== 'auto' && shdMatch[1].toLowerCase() !== 'ffffff') {
-        highlightColor = shdMatch[1];
-      }
+      let runColor = null;
+      if (hlMatch && hlMatch[1] && hlMatch[1] !== 'none') runColor = hlMatch[1];
+      else if (shdMatch && shdMatch[1] && !/^(?:auto|ffffff)$/i.test(shdMatch[1])) runColor = shdMatch[1];
 
       const tRegex = /<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g;
       let tMatch;
@@ -124,9 +121,15 @@ export function parseDocxDocumentXml(documentXml) {
       }
 
       if (runText.length > 0) {
-        runs.push({ text: runText, italic: isItalic, bold: isBold });
+        runs.push({ text: runText, italic: isItalic, bold: isBold, color: runColor });
       }
     }
+
+    // The colour behind the most characters wins over paragraph shading
+    const colorChars = {};
+    for (const r of runs) if (r.color) colorChars[r.color] = (colorChars[r.color] || 0) + r.text.replace(/\s/g, '').length;
+    const runHighlight = Object.entries(colorChars).sort((a, b) => b[1] - a[1])[0]?.[0];
+    if (runHighlight) highlightColor = runHighlight;
 
     const fullText = runs.map((r) => r.text).join('');
     if (fullText.trim().length > 0) {
@@ -292,7 +295,7 @@ const PDF_HEADING_REGEX =
   /^(?:\d+\.?\s*)?(?:abstract|introduction|theme\s*[12]|body|discussion|conclusion|conclusions|faith\s*(?:&|and)\s*science|faith\s+integration|biblical\s+integration|integration|bibliography|literature\s+cited|references|works\s+cited|primary\s+research|review\s+articles)\b/i;
 const PDF_BIB_HEADING_REGEX =
   /^(?:\d+\.?\s*)?(?:bibliography|literature\s+cited|references|works\s+cited|cited\s+literature|reference\s+list)\s*:?$/i;
-const PDF_REF_START_REGEX = /^[A-Z][A-Za-z'’-]+,\s+[A-Z]\./;
+const PDF_REF_START_REGEX = /^[A-Z][A-Za-z'’-]+,\s+(?:[A-Z]\.|[A-Z]{2,3}\.)/;
 
 /**
  * Collects the colored filled rectangles a PDF page paints (text highlights from Google Docs or Word),
@@ -498,7 +501,8 @@ export function buildPdfParagraphs(pages = []) {
     const isShortLine = (l) => l.right < leftMargin + colWidth * 0.6;
     const isWideLine = (l) => l.right >= leftMargin + colWidth * 0.8;
 
-    const isHeadingLine = (t) => t.length <= 110 && !t.endsWith('.') && PDF_HEADING_REGEX.test(t);
+    const isHeadingLine = (t) =>
+      t.length <= 110 && !t.endsWith('.') && /^(?:\d+\.?\s*)?[A-Z]/.test(t) && !/[.!?]\s+[A-Z]/.test(t) && PDF_HEADING_REGEX.test(t);
     const fontKey = (l) => Object.keys(l.fonts).sort().join('|');
     // Set entirely in a non-body font; a heading's first line must also start with a capital or number
     const isStyledLine = (l, isContinuation = false) => {
@@ -512,11 +516,17 @@ export function buildPdfParagraphs(pages = []) {
         !/^https?:\/\//i.test(l.text)
       );
     };
-    const isRefStartLine = (l) => l.x <= leftMargin + 12 && /^[A-Z][A-Za-z'’-]+,\s+[A-Z]\.(?:[A-Z]\.)?/.test(l.text);
+    const isRefStartLine = (l) =>
+      /^[A-Z][A-Za-z'’-]+,\s+(?:[A-Z]\.(?:[A-Z]\.)?|[A-Z]{2,3}\.)/.test(l.text) &&
+      (l.x <= leftMargin + 12 ||
+        (inBibliography && bufFirstX !== null && Math.abs(l.x - bufFirstX) <= 12 &&
+          /\b(?:19|20)\d{2}\b/.test(bufText) && /(?:doi\.org\/\S+|https?:\/\/\S+|\.)$/.test(bufText.trim())));
 
     let bufText = '';
     let bufFirstX = null;
     let bufHasHangingIndent = false;
+    let bufLines = 0;
+    let bufFlush = true;
     let bufColors = {};
     let prevLine = null;
     // Characters per highlight color in the buffered paragraph; the most used color wins
@@ -526,9 +536,11 @@ export function buildPdfParagraphs(pages = []) {
 
     const flushBuf = () => {
       if (bufText.trim()) {
+        // A bibliography entry whose wrapped lines all start where its first line does has no hanging indent
+        const noHanging = inBibliography && bufLines >= 2 && bufFlush && PDF_REF_START_REGEX.test(bufText.trim());
         pageParagraphs.push({
           text: bufText.trim(),
-          hasHangingIndent: bufHasHangingIndent ? true : null,
+          hasHangingIndent: bufHasHangingIndent ? true : noHanging ? false : null,
           highlightColor: Object.entries(bufColors).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null,
           italicSpans: null,
           isHeading: false,
@@ -540,6 +552,8 @@ export function buildPdfParagraphs(pages = []) {
       bufText = '';
       bufFirstX = null;
       bufHasHangingIndent = false;
+      bufLines = 0;
+      bufFlush = true;
       bufColors = {};
     };
     const pushHeading = (text, x) => {
@@ -610,7 +624,6 @@ export function buildPdfParagraphs(pages = []) {
       // A short line on its own row (name, instructor, course, date) is not wrapped prose: end the paragraph.
       const followsShortLine =
         Boolean(bufText) &&
-        !inBibliography &&
         !prevLooksLikeRef &&
         prevLine !== null &&
         gap >= medianGap * 0.6 &&
@@ -618,7 +631,13 @@ export function buildPdfParagraphs(pages = []) {
 
       if (startsIndentedBodyPara) indentedParagraphStarts += 1;
 
-      if (startsNewRef || isExtraVerticalGap || startsIndentedBodyPara || followsShortLine) {
+      // A line left of where the current bibliography entry starts cannot continue it (e.g. a list after the entries)
+      const outdentedInBib = inBibliography && Boolean(bufText) && bufFirstX !== null && line.x < bufFirstX - 12;
+      // A single unpunctuated line followed by an indented line is a subheading over a new paragraph
+      const endsHeadingLine =
+        Boolean(bufText) && !inBibliography && bufLines === 1 && isFirstLineIndented && !/[.!?:;,)"”]$/.test(bufText.trim()) && bufText.length <= 110;
+
+      if (startsNewRef || isExtraVerticalGap || startsIndentedBodyPara || followsShortLine || outdentedInBib || endsHeadingLine) {
         flushBuf();
         bufText = line.text;
         bufFirstX = line.x;
@@ -629,8 +648,10 @@ export function buildPdfParagraphs(pages = []) {
         if (isContinuationHanging) {
           bufHasHangingIndent = true;
         }
+        if (Math.abs(line.x - bufFirstX) > 6) bufFlush = false;
         bufText = `${bufText} ${line.text}`;
       }
+      bufLines += 1;
       addLineColor(line);
       prevLine = line;
       i += 1;
@@ -707,26 +728,39 @@ export function pageHasImage(opList, OPS) {
 }
 
 /**
- * A PDF the grader cannot read as a paper: a Turnitin similarity report (cover page, match numbers, source list),
- * or one whose pages are pictures with no text. Returns the message to show, or null.
- * `pages` is [{ textChars, hasImage }]; `text` is all of the PDF's text.
+ * Decides which pages of a PDF hold the paper and which must be read from their pictures.
+ * A Turnitin similarity report wraps the paper in a cover page (submission details) and an originality report
+ * (similarity index, source list); both are left out. A page that is a picture with (almost) no text is read with OCR.
+ * `pages` is [{ textChars, hasImage, text }]. Returns { isTurnitinReport, paperPages, picturePages } (0-based indexes).
  */
-export function unreadablePdfMessage({ fileName, pages, text }) {
-  const isTurnitinReport = /\bSubmission ID:\s*\d/i.test(text) && /ORIGINALITY REPORT|SIMILARITY INDEX/i.test(text);
-  const pictureOnlyPages = pages.filter((p) => p.hasImage && p.textChars < 200).length;
-  const mostlyPictures = pages.length > 0 && pictureOnlyPages >= Math.max(1, Math.ceil(pages.length / 2));
+export function planPdfPages(pages = []) {
+  const allText = pages.map((p) => p.text || '').join('\n');
+  const isTurnitinReport = /\bSubmission ID:\s*\d/i.test(allText) && /ORIGINALITY REPORT|SIMILARITY INDEX/i.test(allText);
+  let paperPages = pages.map((_, i) => i);
   if (isTurnitinReport) {
-    return `"${fileName}" is a Turnitin similarity report, not the paper itself${
-      mostlyPictures ? ': its pages are pictures, so the text cannot be read' : ''
-    }. Download the file the student originally submitted from Turnitin (usually a .docx) and upload that instead.`;
+    const reportStart = pages.findIndex((p) => /ORIGINALITY REPORT/i.test(p.text || ''));
+    paperPages = paperPages.filter(
+      (i) => !/\bSubmission ID:\s*\d/i.test(pages[i].text || '') && (reportStart < 0 || i < reportStart),
+    );
   }
-  if (mostlyPictures) {
-    return `"${fileName}" has pages saved as pictures (scanned or exported as images), so the text cannot be read. Upload the original .docx, or a PDF saved directly from Word or Google Docs.`;
-  }
-  return null;
+  const picturePages = paperPages.filter((i) => pages[i].hasImage && pages[i].textChars < 200);
+  return { isTurnitinReport, paperPages, picturePages };
 }
 
-export async function parsePdfFile(file) {
+/** The message for a PDF whose pages are pictures that could not be read. */
+export function unreadablePdfMessage({ fileName, isTurnitinReport = false, reason = '' }) {
+  const why = reason ? ` (${reason})` : '';
+  if (isTurnitinReport) {
+    return `"${fileName}" is a Turnitin similarity report whose pages could not be read${why}. Download the file the student originally submitted from Turnitin (usually a .docx) and upload that instead.`;
+  }
+  return `"${fileName}" has pages saved as pictures that could not be read${why}. Upload the original .docx, or a PDF saved directly from Word or Google Docs.`;
+}
+
+/**
+ * Reads a PDF. Pages that are pictures (a Turnitin similarity report, a scan) are read with OCR in the browser;
+ * `onProgress(message)` reports how far that has got.
+ */
+export async function parsePdfFile(file, { onProgress } = {}) {
   const [pdfjsLib, workerModule] = await Promise.all([
     import('pdfjs-dist'),
     import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
@@ -748,6 +782,7 @@ export async function parsePdfFile(file) {
 
   const pages = [];
   const pageStats = [];
+  const opLists = {};
   for (let pageNum = 1; pageNum <= pdf.numPages; pageNum += 1) {
     const page = await pdf.getPage(pageNum);
     const textContent = await page.getTextContent();
@@ -758,24 +793,35 @@ export async function parsePdfFile(file) {
       const opList = await page.getOperatorList();
       fills = extractPdfFillRects(opList, pdfjsLib.OPS);
       hasImage = pageHasImage(opList, pdfjsLib.OPS);
+      if (hasImage) opLists[pageNum - 1] = opList;
     } catch {
       fills = [];
     }
     pages.push({ items: textContent.items, fills });
-    pageStats.push({
-      hasImage,
-      textChars: textContent.items.reduce((n, item) => n + String(item.str || '').replace(/\s+/g, '').length, 0),
-    });
+    const text = textContent.items.map((item) => item.str || '').join(' ');
+    pageStats.push({ hasImage, text, textChars: text.replace(/\s+/g, '').length });
   }
 
-  const unreadable = unreadablePdfMessage({
-    fileName: file.name,
-    pages: pageStats,
-    text: pages.map((p) => p.items.map((item) => item.str || '').join(' ')).join('\n'),
-  });
-  if (unreadable) throw new Error(unreadable);
+  const { isTurnitinReport, paperPages, picturePages } = planPdfPages(pageStats);
+  if (picturePages.length > 0) {
+    let read;
+    try {
+      const { readPicturePages } = await import('./pageOcr.js');
+      read = await readPicturePages(pdf, picturePages, pdfjsLib.OPS, {
+        opLists,
+        onPage: (done, total) => onProgress?.(`Reading "${file.name}" from page images: ${done} of ${total} pages`),
+      });
+    } catch (err) {
+      throw new Error(unreadablePdfMessage({ fileName: file.name, isTurnitinReport, reason: err?.message || 'OCR failed' }));
+    }
+    for (const [index, page] of read) pages[index] = page;
+  }
 
-  const mergedParagraphs = buildPdfParagraphs(pages);
+  const mergedParagraphs = buildPdfParagraphs(paperPages.map((i) => pages[i]));
+  const readWords = mergedParagraphs.reduce((n, p) => n + p.text.split(/\s+/).filter(Boolean).length, 0);
+  if (picturePages.length > 0 && readWords < 150) {
+    throw new Error(unreadablePdfMessage({ fileName: file.name, isTurnitinReport, reason: 'almost no text was found' }));
+  }
 
   const rawText = mergedParagraphs.map((p) => p.text).join('\n\n');
   const studentName = detectStudentName(rawText, file.name);
@@ -793,24 +839,29 @@ export async function parsePdfFile(file) {
     paragraphMeta: mergedParagraphs,
     metadata: {
       fileType: 'pdf',
-      creator: pdfMetaInfo.Creator || null,
-      producer: pdfMetaInfo.Producer || null,
-      author: pdfMetaInfo.Author || null,
-      created: parsePdfDate(pdfMetaInfo.CreationDate),
-      modified: parsePdfDate(pdfMetaInfo.ModDate),
-      pageCount: pdf.numPages,
+      // A Turnitin report's file details describe Turnitin's export, not the student's file
+      creator: isTurnitinReport ? null : pdfMetaInfo.Creator || null,
+      producer: isTurnitinReport ? null : pdfMetaInfo.Producer || null,
+      author: isTurnitinReport ? null : pdfMetaInfo.Author || null,
+      created: isTurnitinReport ? null : parsePdfDate(pdfMetaInfo.CreationDate),
+      modified: isTurnitinReport ? null : parsePdfDate(pdfMetaInfo.ModDate),
+      pageCount: paperPages.length,
       hasXmlInspection: false,
+      isTurnitinReport,
+      // 'ocr' when some pages were read from their pictures: spelling, punctuation and quote marks may be misread
+      textSource: picturePages.length > 0 ? 'ocr' : 'text',
+      ocrPageCount: picturePages.length,
     },
   };
 }
 
-export async function parseUploadedFile(file) {
+export async function parseUploadedFile(file, options = {}) {
   const lower = file.name.toLowerCase();
   if (lower.endsWith('.docx')) {
     return parseDocxFile(file);
   }
   if (lower.endsWith('.pdf')) {
-    return parsePdfFile(file);
+    return parsePdfFile(file, options);
   }
   throw new Error(`Unsupported file type: "${file.name}". Please upload .docx or .pdf files.`);
 }

@@ -511,7 +511,9 @@ export function runStylometryAnalysis(layer1, layer2, verifications = {}, writin
   if (forensics.markdownArtifacts.length === 0 && forensics.hiddenChars.length === 0) {
     counterSignals.push('No leftover Markdown syntax or invisible copy-paste zero-width characters.');
   }
-  if (forensics.metadata?.fileType === 'pdf') {
+  if (forensics.metadata?.isTurnitinReport) {
+    counterSignals.push('Uploaded file is a Turnitin similarity report read from page images (it has no Word editing time, revision history or file details; request the original .docx before drawing authorship conclusions).');
+  } else if (forensics.metadata?.fileType === 'pdf') {
     counterSignals.push('Uploaded file is a PDF (which omits Word editing time and revision history; request original .docx or Google Docs history before drawing authorship conclusions).');
   }
 
