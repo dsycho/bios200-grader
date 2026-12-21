@@ -119,7 +119,7 @@ export default function StudentSidebar({
         </div>
 
         {uploadError && (
-          <div className="p-2 rounded-md bg-[#FEF2F2] border border-[#FECACA] text-[11px] text-[#991B1B]">
+          <div className="p-2 rounded-md bg-[#FEF2F2] border border-[#FECACA] text-[11px] text-[#991B1B] whitespace-pre-line">
             {uploadError}
           </div>
         )}

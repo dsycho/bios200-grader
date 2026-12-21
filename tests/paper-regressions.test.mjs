@@ -10,6 +10,8 @@ import { DEFAULT_CONFIG } from '../src/data/rubric.js';
 import {
   buildPdfParagraphs,
   extractPdfFillRects,
+  pageHasImage,
+  unreadablePdfMessage,
   detectStudentName,
   detectPaperTitle,
   parseDocxDocumentXml,
@@ -583,5 +585,87 @@ test('Bibliography: a mistake repeated across entries counts once (-1); a one-of
   assert.equal(
     bibReason.explanation,
     '4 errors: DOI not a https://doi.org link ×3 · title in Title Case; repeats count once.',
+  );
+});
+
+// Made-up entries for the bibliography layout tests below
+const ADAMS = 'Adams, R. 2023. Fungal diversity in urban soils: a systematic review. Soil Biol. Biochem. 70: 101800. https://doi.org/10.1016/j.soilbio.2023.000001';
+const BAKER = 'Baker, T.J., Cruz, M. 2025. Runoff and root colonization in community gardens. Sci. Rep. 15: 2201. https://doi.org/10.1038/s41598-025-00002-2';
+const LEE_NO_PERIODS = 'Lee, JH., Park, S. 2024. Seasonal shifts in soil enzyme activity. Sci. Rep. 14(1): 3301. https://doi.org/10.1038/s41598-024-00003-3';
+const NG = 'Ng, K. 2026. Mycorrhizal networks in managed landscapes: a narrative review. Front. Microbiol. 17: 4401. https://doi.org/10.3389/fmicb.2026.00004';
+
+test('Bibliography: a color legend, initials without periods, and a "times cited" list are read correctly', () => {
+  const body = ['Fungal diversity falls in compacted soil (Adams, 2023). Runoff reduces root colonization (Baker and Cruz, 2025).', 'Enzyme activity peaks in spring (Lee and Park, 2024). Networks persist under mowing (Ng, 2026).'];
+  const bib = [
+    '(Research articles highlighted in green, review articles in orange)',
+    { text: ADAMS, highlightColor: 'f9cb9c' },
+    { text: BAKER, highlightColor: 'b6d7a8' },
+    { text: LEE_NO_PERIODS, highlightColor: 'b6d7a8' },
+    { text: NG, highlightColor: 'f9cb9c' },
+    'Number of times each source was cited:',
+    'Adams (2023): 1',
+    'Baker and Cruz (2025): 1',
+    'Lee et al. (2024): 1',
+    'Ng (2026): 1',
+  ];
+  const { l2 } = analyzePaper(body, bib);
+  assert.deepEqual(
+    l2.references.map((r) => `${r.firstAuthorLast} ${r.year} ${r.declaredType}`),
+    ['Adams 2023 review', 'Baker 2025 primary', 'Lee 2024 primary', 'Ng 2026 review'],
+    'The legend is not part of the first entry, "Lee, JH." starts its own entry, the count list is not part of the last entry, and the legend says which color is which',
+  );
+  assert.equal(l2.hasExplicitTypeDistinction, true);
+  assert.deepEqual(l2.crossCheck.unusedReferences, []);
+  assert.deepEqual(l2.crossCheck.orphanCitations, []);
+
+  // Word's named highlight colors work with the legend too
+  const named = analyzePaper(body, bib.map((p) => (typeof p === 'string' ? p : { ...p, highlightColor: p.highlightColor === 'b6d7a8' ? 'green' : 'darkYellow' })));
+  assert.deepEqual(named.l2.references.map((r) => r.declaredType), ['review', 'primary', 'primary', 'review']);
+});
+
+test('Bibliography: one entry out of alphabetical order is a single error (-0.5)', () => {
+  const { l2, baseline } = analyzePaper(
+    ['Fungal diversity falls in compacted soil (Adams, 2023). Runoff reduces root colonization (Baker and Cruz, 2025). Networks persist under mowing (Ng, 2026).'],
+    ['Primary Research Articles', BAKER, 'Review Articles', NG, ADAMS],
+  );
+  const alpha = l2.referenceListErrors.filter((e) => /Not alphabetized/.test(e.message));
+  assert.equal(alpha.length, 1);
+  assert.equal(baseline().errorsByCategory.pechenik_bibliography.find((e) => /Not alphabetized/.test(e.explanation)).deduction, 0.5);
+});
+
+test('Quotes: a scientific quote is credited to the citation that follows it, not an earlier one', () => {
+  const paras = [
+    {
+      index: 0,
+      text: 'Tilling lowers fungal counts (Ortiz, 2022). Garden soils show “steady gains in nitrogen cycling over three seasons,” which supports leaving roots in place (Reyes et al., 2024).',
+    },
+  ];
+  const { scientificQuotes } = scanDirectQuotations(paras, { 0: 'body' });
+  assert.deepEqual(scientificQuotes.map((q) => q.associatedSource), ['Reyes et al., 2024']);
+});
+
+test('PDFs: a Turnitin similarity report or a PDF of page pictures gets a clear message instead of a grade', async () => {
+  const { OPS } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  assert.equal(pageHasImage({ fnArray: [OPS.save, OPS.paintImageXObject, OPS.restore] }, OPS), true);
+  assert.equal(pageHasImage({ fnArray: [OPS.beginText, OPS.showText, OPS.endText] }, OPS), false);
+
+  // Cover page with submission details, ten pages that are pictures (a few match numbers as text), originality report
+  const pictures = Array.from({ length: 10 }, (_, i) => ({ hasImage: true, textChars: i % 3 }));
+  const report = [{ hasImage: false, textChars: 185 }, ...pictures, { hasImage: false, textChars: 1000 }, { hasImage: false, textChars: 250 }];
+  const reportText = 'Paper title by Sam Park Submission date: 1-Dec-2026 Submission ID: 1234567 Word count: 2400 … ORIGINALITY REPORT 12% SIMILARITY INDEX PRIMARY SOURCES';
+  const turnitin = unreadablePdfMessage({ fileName: 'report.pdf', pages: report, text: reportText });
+  assert.match(turnitin, /Turnitin similarity report/);
+  assert.match(turnitin, /pages are pictures/);
+  assert.match(turnitin, /originally submitted/);
+
+  // A scanned paper with no text layer
+  assert.match(unreadablePdfMessage({ fileName: 'scan.pdf', pages: pictures, text: '' }), /pages saved as pictures/);
+
+  // A normal paper, and one with a single figure page, are read as usual
+  const textPages = Array.from({ length: 10 }, () => ({ hasImage: false, textChars: 1700 }));
+  assert.equal(unreadablePdfMessage({ fileName: 'paper.pdf', pages: textPages, text: 'Abstract …' }), null);
+  assert.equal(
+    unreadablePdfMessage({ fileName: 'paper.pdf', pages: [...textPages, { hasImage: true, textChars: 40 }], text: 'Abstract …' }),
+    null,
   );
 });
