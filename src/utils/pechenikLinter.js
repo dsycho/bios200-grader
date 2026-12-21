@@ -800,9 +800,9 @@ function parseSingleReferenceEntry(para, idx, declaredType) {
     errors.push('DOI is not formatted as an active URL (use "https://doi.org/..." instead of bare "doi:...").');
   }
 
-  // Check hanging indent when XML inspection data is available
+  // Hanging indent, when the file shows it: Word paragraph formatting, or a PDF entry whose wrapped lines start at its first line's margin
   if (para.hasHangingIndent === false) {
-    errors.push('Missing hanging indent on reference entry (detected from .docx XML paragraph formatting).');
+    errors.push('Missing hanging indent on reference entry (wrapped lines should be indented under the first line).');
   }
 
   return {
@@ -845,7 +845,8 @@ const REF_LEAD_SURNAME_REGEX = new RegExp(String.raw`^(${REF_SURNAME_PATTERN}),\
 const CITATION_COUNT_HEADER_REGEX =
   /^(?:(?:number\s+of\s+)?times\s+(?:each\s+)?(?:article|source|reference|paper|study)s?\s+(?:was\s+|were\s+|is\s+)?cited|(?:number\s+of\s+)?citations?\s+(?:per|for\s+each|of\s+each)\s+(?:article|source|reference|paper))\b[^.]{0,40}:?$/i;
 const CITATION_COUNT_LINE_REGEX = new RegExp(
-  String.raw`^${REF_SURNAME_PATTERN}(?:\s+(?:and|&)\s+\p{Lu}[\p{L}'’-]+|\s+et\s+al\.?)?,?\s*\(?(?:19|20)\d{2}[a-z]?\)?\s*[:=–-]\s*\d{1,3}(?:\s*(?:times?|citations?))?\.?$`,
+  // "et al" may lose its spaces ("Smith etal.", or "Duet al." when read from a page picture)
+  String.raw`^${REF_SURNAME_PATTERN}(?:\s+(?:and|&)\s+\p{Lu}[\p{L}'’-]+|\s*et\s*al\.?)?,?\s*\(?(?:19|20)\d{2}[a-z]?\)?\s*[:=–-]\s*\d{1,3}(?:\s*(?:times?|citations?))?\.?$`,
   'u',
 );
 

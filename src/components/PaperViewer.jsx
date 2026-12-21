@@ -232,6 +232,15 @@ export default function PaperViewer({
             <span className="text-[11px] text-[#707884] font-mono-code">
               +{split.bibliographyWordCount}w bib
             </span>
+            {student.metadata?.textSource === 'ocr' && (
+              <span
+                id="badge-read-from-images"
+                className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#FEF3C7] text-[#92400E] border border-[#FDE68A]"
+                title="This PDF's pages are pictures, so the text was read with OCR. Spelling, punctuation and quote-mark findings may come from misread characters: check them against the page. Italics and Word file details are not available."
+              >
+                {student.metadata?.isTurnitinReport ? 'Turnitin report · read from page images' : 'Read from page images'}
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-1.5">

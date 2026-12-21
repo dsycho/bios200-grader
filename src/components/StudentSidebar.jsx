@@ -20,6 +20,7 @@ export default function StudentSidebar({
   config,
   isUploading,
   uploadError,
+  uploadProgress,
   onSelectStudent,
   onUploadFiles,
   onRenameStudent,
@@ -113,8 +114,8 @@ export default function StudentSidebar({
           <div className="text-xs font-semibold text-[#1C1F24]">
             {isUploading ? 'Parsing documents…' : 'Drop .pdf or .docx papers'}
           </div>
-          <div className="text-[11px] text-[#707884] mt-0.5">
-            Batch upload supported • 100% local parsing
+          <div id="upload-progress" className="text-[11px] text-[#707884] mt-0.5" aria-live="polite">
+            {isUploading && uploadProgress ? uploadProgress : 'Batch upload supported • Turnitin PDFs too • 100% local parsing'}
           </div>
         </div>
 
