@@ -834,10 +834,66 @@ function parseSingleReferenceEntry(para, idx, declaredType) {
   };
 }
 
-// A reference entry starts with a surname (one or two words, any alphabet) followed by an initial: "Santaliz Casiano, A."
+// A reference entry starts with a surname (one or two words, any alphabet) followed by an initial:
+// "Santaliz Casiano, A." or, with the periods left out between initials, "Du, LJ."
 const REF_SURNAME_PATTERN = String.raw`(?:(?:de|van|von|der|den|del|la|le|da|di|dos|du)\s+)*\p{Lu}[\p{L}'’-]+(?:\s+\p{Lu}[\p{L}'’-]+)?`;
-const REF_ENTRY_START_REGEX = new RegExp(String.raw`^${REF_SURNAME_PATTERN},\s*\p{Lu}\.`, 'u');
+const REF_ENTRY_START_REGEX = new RegExp(String.raw`^${REF_SURNAME_PATTERN},\s*\p{Lu}{1,3}\.`, 'u');
 const REF_LEAD_SURNAME_REGEX = new RegExp(String.raw`^(${REF_SURNAME_PATTERN}),\s*\p{Lu}`, 'u');
+
+// A list of how often each source is cited, placed after the references: "Times cited:" then
+// "Smith (2023): 1" or "Lee et al. (2026): 2". These are notes, not references.
+const CITATION_COUNT_HEADER_REGEX =
+  /^(?:(?:number\s+of\s+)?times\s+(?:each\s+)?(?:article|source|reference|paper|study)s?\s+(?:was\s+|were\s+|is\s+)?cited|(?:number\s+of\s+)?citations?\s+(?:per|for\s+each|of\s+each)\s+(?:article|source|reference|paper))\b[^.]{0,40}:?$/i;
+const CITATION_COUNT_LINE_REGEX = new RegExp(
+  String.raw`^${REF_SURNAME_PATTERN}(?:\s+(?:and|&)\s+\p{Lu}[\p{L}'’-]+|\s+et\s+al\.?)?,?\s*\(?(?:19|20)\d{2}[a-z]?\)?\s*[:=–-]\s*\d{1,3}(?:\s*(?:times?|citations?))?\.?$`,
+  'u',
+);
+
+// Approximate hue of the color names students use in a highlight legend ("primary in yellow, reviews in blue")
+const LEGEND_COLOR_HUES = {
+  red: 0, orange: 30, brown: 25, gold: 48, yellow: 55, lime: 90, green: 120, teal: 175, turquoise: 175, cyan: 185,
+  aqua: 185, blue: 220, navy: 230, indigo: 255, lavender: 270, violet: 275, purple: 280, magenta: 300, pink: 330,
+};
+// Word's named highlight colors, as hex
+const WORD_HIGHLIGHT_HEX = {
+  yellow: 'ffff00', green: '00ff00', cyan: '00ffff', magenta: 'ff00ff', blue: '0000ff', red: 'ff0000',
+  darkblue: '000080', darkcyan: '008080', darkgreen: '008000', darkmagenta: '800080', darkred: '800000', darkyellow: '808000',
+};
+
+// Hue (0–360) of a highlight color given as a Word color name or hex; null for grey, white, or black
+function highlightHue(color) {
+  const key = String(color || '').toLowerCase();
+  const hex = WORD_HIGHLIGHT_HEX[key] || (/^[0-9a-f]{6}$/.test(key) ? key : null);
+  if (!hex) return null;
+  const [r, g, b] = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  if (max - min < 0.1) return null;
+  const d = max - min;
+  const h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  return (h * 60 + 360) % 360;
+}
+
+const hueDistance = (a, b) => Math.min(Math.abs(a - b), 360 - Math.abs(a - b));
+
+/**
+ * Reads a highlight legend such as "(Primary research highlighted yellow; reviews in blue)" or
+ * "Primary articles are highlighted yellow and review articles blue". Returns { primary: hue, review: hue } or null.
+ */
+export function parseHighlightLegend(text) {
+  const t = String(text || '').trim();
+  if (t.length > 200 || !/highlight|colou?r|=|:/i.test(t) || /\b(?:19|20)\d{2}\b|doi/i.test(t)) return null;
+  const colorPattern = new RegExp(`\\b(${Object.keys(LEGEND_COLOR_HUES).join('|')})\\b`, 'i');
+  const legend = {};
+  for (const clause of t.split(/[,;]|\band\b/i)) {
+    const isPrimary = /\b(?:primary|research|original|empirical|experimental)\b/i.test(clause);
+    const isReview = /\breviews?\b/i.test(clause);
+    const color = clause.match(colorPattern);
+    if (!color || isPrimary === isReview) continue;
+    legend[isPrimary ? 'primary' : 'review'] = LEGEND_COLOR_HUES[color[1].toLowerCase()];
+  }
+  return legend.primary !== undefined && legend.review !== undefined && legend.primary !== legend.review ? legend : null;
+}
 
 // Titles and journals that mark a review article, used to tell which highlight color means "review"
 const REVIEW_TITLE_REGEX = /\b(?:review|meta-analys[ie]s|overview|introduction\s+to)\b/i;
@@ -854,6 +910,7 @@ export function lintReferenceList(bibliographyParagraphs) {
   let sawPrimaryHeading = false;
   let sawReviewHeading = false;
   const highlightColorsSeen = new Set();
+  let highlightLegend = null;
 
   // Pre-merge any accidentally split bibliography continuation lines (e.g. from double-spaced PDFs)
   // while skipping standalone page numbers like "12" or "13".
@@ -865,6 +922,15 @@ export function lintReferenceList(bibliographyParagraphs) {
     if (/^\d{1,3}$/.test(trimmed)) continue;
     // Per-entry notes such as "Citations: 7" are not part of the reference
     if (/^(?:citations?|times\s+cited|cited(?:\s+by)?)\s*[:=–-]?\s*\d{1,4}\.?$/i.test(trimmed)) continue;
+    // Nor is a citation-count list after the references ("Times cited:" / "Smith (2023): 1")
+    if (CITATION_COUNT_HEADER_REGEX.test(trimmed) || CITATION_COUNT_LINE_REGEX.test(trimmed)) continue;
+    // A highlight legend is read for its colors; a whole-line note in parentheses is skipped
+    const legend = parseHighlightLegend(trimmed);
+    if (legend) {
+      highlightLegend = legend;
+      continue;
+    }
+    if (/^\(.*\)$/.test(trimmed) && !/\b(?:19|20)\d{2}\b|doi/i.test(trimmed)) continue;
 
     const isBibHeading = /^(?:\d+\.?\s*)?(?:bibliography|literature\s+cited|references|works\s+cited|cited\s+literature|reference\s+list)\s*:?$/i.test(trimmed);
     const isSubHeading =
@@ -998,9 +1064,23 @@ export function lintReferenceList(bibliographyParagraphs) {
     });
   }
 
-  // Two highlight colors and no headings or labels: the color whose entries look like reviews means "review"
+  // A legend ("primary in yellow, reviews in blue") says which color is which: each color takes the closer hue
   let highlightTypesUnresolved = false;
-  if (highlightColorsSeen.size === 2 && references.every((r) => r.declaredType === 'unspecified')) {
+  const colorHues = [...highlightColorsSeen].map((c) => [c, highlightHue(c)]).filter(([, h]) => h !== null);
+  if (highlightLegend && colorHues.length > 0 && references.every((r) => r.declaredType === 'unspecified')) {
+    const typeOfColor = Object.fromEntries(
+      colorHues.map(([c, h]) => [
+        c,
+        hueDistance(h, highlightLegend.primary) <= hueDistance(h, highlightLegend.review) ? 'primary' : 'review',
+      ]),
+    );
+    for (const r of references) {
+      if (!typeOfColor[r.highlightColor]) continue;
+      r.declaredType = typeOfColor[r.highlightColor];
+      r.typeFromHighlight = true;
+    }
+  // Two highlight colors and no headings or labels: the color whose entries look like reviews means "review"
+  } else if (highlightColorsSeen.size === 2 && references.every((r) => r.declaredType === 'unspecified')) {
     const reviewShare = {};
     for (const color of highlightColorsSeen) {
       const group = references.filter((r) => r.highlightColor === color);
@@ -1043,16 +1123,8 @@ export function lintReferenceList(bibliographyParagraphs) {
       const prev = groupRefs[i - 1];
       const curr = groupRefs[i];
       if (prev.firstAuthorNorm && curr.firstAuthorNorm && curr.firstAuthorNorm.localeCompare(prev.firstAuthorNorm) < 0) {
-        const msg = `Not alphabetized${groupLabel ? ` (${groupLabel})` : ''}: "${curr.firstAuthorLast}" appears after "${prev.firstAuthorLast}".`;
-        curr.errors.push(msg);
-        listErrors.push({
-          type: 'reference_list',
-          rule: 'alphabetization',
-          severity: 'moderate',
-          refId: curr.id,
-          paragraphIndex: curr.paragraphIndex,
-          message: msg,
-        });
+        // Recorded once, on the out-of-place entry (it is reported with the entry's other errors)
+        curr.errors.push(`Not alphabetized${groupLabel ? ` (${groupLabel})` : ''}: "${curr.firstAuthorLast}" appears after "${prev.firstAuthorLast}".`);
       }
     }
   };

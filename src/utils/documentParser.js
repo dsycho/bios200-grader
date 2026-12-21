@@ -698,6 +698,34 @@ export function buildPdfParagraphs(pages = []) {
   return mergedParagraphs;
 }
 
+const IMAGE_PAINT_OPS = ['paintImageXObject', 'paintInlineImageXObject', 'paintImageXObjectRepeat', 'paintJpegXObject'];
+
+/** True if a page's operator list paints a picture (a scanned page, or a page exported as an image). */
+export function pageHasImage(opList, OPS) {
+  const codes = new Set(IMAGE_PAINT_OPS.map((name) => OPS[name]).filter((code) => code !== undefined));
+  return (opList?.fnArray || []).some((fn) => codes.has(fn));
+}
+
+/**
+ * A PDF the grader cannot read as a paper: a Turnitin similarity report (cover page, match numbers, source list),
+ * or one whose pages are pictures with no text. Returns the message to show, or null.
+ * `pages` is [{ textChars, hasImage }]; `text` is all of the PDF's text.
+ */
+export function unreadablePdfMessage({ fileName, pages, text }) {
+  const isTurnitinReport = /\bSubmission ID:\s*\d/i.test(text) && /ORIGINALITY REPORT|SIMILARITY INDEX/i.test(text);
+  const pictureOnlyPages = pages.filter((p) => p.hasImage && p.textChars < 200).length;
+  const mostlyPictures = pages.length > 0 && pictureOnlyPages >= Math.max(1, Math.ceil(pages.length / 2));
+  if (isTurnitinReport) {
+    return `"${fileName}" is a Turnitin similarity report, not the paper itself${
+      mostlyPictures ? ': its pages are pictures, so the text cannot be read' : ''
+    }. Download the file the student originally submitted from Turnitin (usually a .docx) and upload that instead.`;
+  }
+  if (mostlyPictures) {
+    return `"${fileName}" has pages saved as pictures (scanned or exported as images), so the text cannot be read. Upload the original .docx, or a PDF saved directly from Word or Google Docs.`;
+  }
+  return null;
+}
+
 export async function parsePdfFile(file) {
   const [pdfjsLib, workerModule] = await Promise.all([
     import('pdfjs-dist'),
@@ -719,18 +747,33 @@ export async function parsePdfFile(file) {
   }
 
   const pages = [];
+  const pageStats = [];
   for (let pageNum = 1; pageNum <= pdf.numPages; pageNum += 1) {
     const page = await pdf.getPage(pageNum);
     const textContent = await page.getTextContent();
     // Highlight rectangles (used to read color-coded primary vs. review references)
     let fills = [];
+    let hasImage = false;
     try {
-      fills = extractPdfFillRects(await page.getOperatorList(), pdfjsLib.OPS);
+      const opList = await page.getOperatorList();
+      fills = extractPdfFillRects(opList, pdfjsLib.OPS);
+      hasImage = pageHasImage(opList, pdfjsLib.OPS);
     } catch {
       fills = [];
     }
     pages.push({ items: textContent.items, fills });
+    pageStats.push({
+      hasImage,
+      textChars: textContent.items.reduce((n, item) => n + String(item.str || '').replace(/\s+/g, '').length, 0),
+    });
   }
+
+  const unreadable = unreadablePdfMessage({
+    fileName: file.name,
+    pages: pageStats,
+    text: pages.map((p) => p.items.map((item) => item.str || '').join(' ')).join('\n'),
+  });
+  if (unreadable) throw new Error(unreadable);
 
   const mergedParagraphs = buildPdfParagraphs(pages);
 

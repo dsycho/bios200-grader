@@ -140,18 +140,25 @@ export default function App() {
     setUploadError('');
     try {
       const parsedRecords = [];
+      const failures = [];
+      // A file that cannot be read is reported and skipped; the rest of the batch still loads
       for (const file of files) {
-        const parsed = await parseUploadedFile(file);
-        const withId = {
-          ...parsed,
-          id: `paper-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        };
-        parsedRecords.push(analyzePaperRecord(withId, config));
+        try {
+          const parsed = await parseUploadedFile(file);
+          const withId = {
+            ...parsed,
+            id: `paper-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          };
+          parsedRecords.push(analyzePaperRecord(withId, config));
+        } catch (err) {
+          failures.push(err?.message || `Could not read "${file.name}".`);
+        }
       }
       setStudents((prev) => [...prev, ...parsedRecords]);
       if (parsedRecords.length > 0) {
         setSelectedId(parsedRecords[0].id);
       }
+      if (failures.length > 0) setUploadError(failures.join('\n'));
     } catch (err) {
       setUploadError(err?.message || 'Failed to parse one or more documents.');
     } finally {

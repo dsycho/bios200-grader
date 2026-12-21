@@ -255,7 +255,12 @@ export function scanDirectQuotations(manuscriptParagraphs, paragraphSections) {
       const isBiblicalPermitted = section === 'faith_science' && hasScriptureRef;
 
       // Attempt to identify cited source near a scientific quote
-      const citationNear = surroundingContext.match(/\(([A-Z][A-Za-z'’-]+(?:\s+(?:and\s+[A-Z][A-Za-z'’-]+|et\s+al\.?))?,?\s*(?:19|20)\d{2}[a-z]?)\)/);
+      // The source of a quote is the citation that follows it in the same sentence, or else the nearest one before it
+      const citationPattern = /\(([A-Z][A-Za-z'’-]+(?:\s+(?:and\s+[A-Z][A-Za-z'’-]+|et\s+al\.?))?,?\s*(?:19|20)\d{2}[a-z]?)\)/g;
+      const quoteEnd = match.index + match[0].length;
+      const restOfSentence = para.text.slice(quoteEnd, quoteEnd + 200).split(/[.!?]["”’)]?\s+(?=[A-Z“"])/)[0];
+      const citationsBefore = [...para.text.slice(contextStart, match.index).matchAll(citationPattern)];
+      const citationNear = [...restOfSentence.matchAll(citationPattern)][0] || citationsBefore[citationsBefore.length - 1] || null;
 
       // A short uncited phrase in quotation marks (e.g. can just "shake it off.") is a figure of speech,
       // not a quotation from a scientific source
