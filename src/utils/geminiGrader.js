@@ -872,7 +872,8 @@ export function computeDeterministicBaseline(
 
   // --- Content checks: review question, concrete future study, primary-study detail ---
   for (const f of runContentChecks(layer1, layer2)) {
-    addSectionReason(f.sectionId, f.category, f.points, f.explanation, f.criterionId);
+    if (f.note) addSectionTip(f.sectionId, f.explanation);
+    else addSectionReason(f.sectionId, f.category, f.points, f.explanation, f.criterionId);
   }
 
   // --- Category 3: Pechenik In-Text Citation Errors + Year Mismatches (Body Citation Mechanics) ---

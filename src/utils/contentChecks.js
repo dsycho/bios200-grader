@@ -126,6 +126,87 @@ export function checkPrimaryStudyDetail(layer1, layer2) {
   };
 }
 
+// Text outside quotation marks (a quoted source or Scripture is not the student's own claim)
+const withoutQuotes = (text) => String(text || '').replace(/[“"][^”"]*[”"]/g, ' ');
+const VOICE_ROW = { abstract: 'abs_voice', introduction: 'intro_voice', body: 'body_voice', discussion: 'disc_voice' };
+const SCIENCE_SECTIONS = ['abstract', 'introduction', 'body', 'discussion'];
+const snippetAround = (text, index, length) => {
+  const from = Math.max(0, index - 30);
+  const to = Math.min(text.length, index + length + 30);
+  return `${from > 0 ? '…' : ''}${text.slice(from, to).trim()}${to < text.length ? '…' : ''}`;
+};
+
+// Certainty that science doesn't claim ("prove" itself has its own paper-wide rule)
+const CERTAINTY_RE =
+  /\b(?:it\s+is\s+certain|certainly|undeniabl[ey]|undisputed(?:ly)?|indisputabl[ey]|irrefutabl[ey]|unquestionabl[ey]|conclusively|without\s+(?:a|any)\s+doubt|beyond\s+(?:a|any)\s+doubt|there\s+is\s+no\s+doubt|guarantee[sd]?)\b/i;
+
+/** Overstated certainty in a science section: -0.5 in each section where it appears. */
+export function checkOverstatedCertainty(layer1) {
+  const findings = [];
+  for (const sectionId of SCIENCE_SECTIONS) {
+    const hits = [];
+    for (const p of sectionParagraphs(layer1, sectionId)) {
+      const text = withoutQuotes(p.text);
+      const re = new RegExp(CERTAINTY_RE.source, 'gi');
+      let m;
+      while ((m = re.exec(text)) !== null) hits.push({ word: m[0], para: p.index, snippet: snippetAround(text, m.index, m[0].length) });
+    }
+    if (hits.length === 0) continue;
+    const words = [...new Set(hits.map((h) => `"${h.word.toLowerCase()}"`))];
+    findings.push({
+      sectionId,
+      criterionId: VOICE_ROW[sectionId],
+      category: 'Overstated certainty (voice)',
+      points: 0.5,
+      explanation: `Overstated certainty: ${words.join(', ')} (Paragraph ${hits[0].para + 1}: "${hits[0].snippet}"). Evidence supports or suggests; say how strong it is instead.`,
+    });
+  }
+  return findings;
+}
+
+/** "you"/"your" addressed to the reader in a science section: -0.5 once, where it first appears. */
+export function checkSecondPerson(layer1) {
+  for (const sectionId of SCIENCE_SECTIONS) {
+    for (const p of sectionParagraphs(layer1, sectionId)) {
+      const text = withoutQuotes(p.text);
+      const m = /\b(?:you|your|yours|yourself|yourselves)\b/i.exec(text);
+      if (!m) continue;
+      return {
+        sectionId,
+        criterionId: VOICE_ROW[sectionId],
+        category: 'Informal voice: speaks to the reader as "you"',
+        points: 0.5,
+        explanation: `Speaks to the reader as "${m[0]}" (Paragraph ${p.index + 1}: "${snippetAround(text, m.index, m[0].length)}"). A scientific review uses third person.`,
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * The Discussion's three jobs (synthesis, limitations, future work) are meant for three paragraphs. A note, not a
+ * deduction: paragraphs read from a PDF can merge, and the jobs themselves are charged by the content checks.
+ */
+export function checkDiscussionParagraphs(layer1) {
+  const disc = sectionParagraphs(layer1, 'discussion');
+  if (disc.length === 0 || disc.length >= 3) return null;
+  return {
+    sectionId: 'discussion',
+    criterionId: 'disc_flow',
+    category: 'Structure: fewer than 3 Discussion paragraphs',
+    points: 0,
+    note: true,
+    explanation: `The Discussion reads as ${disc.length} paragraph${disc.length === 1 ? '' : 's'}; give it 3, one per job: (1) what the two themes show together, (2) specific limitations, (3) a concrete future study and take-home (0 pts).`,
+  };
+}
+
 export function runContentChecks(layer1, layer2) {
-  return [checkReviewQuestion(layer1), checkFutureStudy(layer1), checkPrimaryStudyDetail(layer1, layer2)].filter(Boolean);
+  return [
+    checkReviewQuestion(layer1),
+    checkFutureStudy(layer1),
+    checkPrimaryStudyDetail(layer1, layer2),
+    ...checkOverstatedCertainty(layer1),
+    checkSecondPerson(layer1),
+    checkDiscussionParagraphs(layer1),
+  ].filter(Boolean);
 }

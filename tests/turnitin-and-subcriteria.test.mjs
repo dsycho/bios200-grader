@@ -528,3 +528,30 @@ test('Acronyms: "conditions such as anemia, PCOS, and asthma" is a list, not a d
   const { wc } = gradePaper(paras);
   assert.ok(wc.acronymErrors.some((e) => e.acronymBase === 'PCOS'), JSON.stringify(wc.acronymErrors));
 });
+
+test('Voice checks: overstated certainty per section, "you" once, quotes ignored; a short Discussion is a note', async () => {
+  const { checkOverstatedCertainty, checkSecondPerson, checkDiscussionParagraphs } = await import('../src/utils/contentChecks.js');
+  const intro = 'If you water a tree, fungi help it (Adams et al., 2023). It is certain that fungi matter. How does drought change them?';
+  const body = 'Network size undeniably grew with rain (Baker and Ng, 2024). One grower said fungi “certainly help your trees” (Baker and Ng, 2024).';
+  const paras = paperWith(intro, body);
+  paras.splice(paras.length - REFS.length - 1, 0, { text: 'Discussion', isHeading: true }, { text: 'Both themes show fungi matter.' });
+  const { l1, baseline } = gradePaper(paras);
+
+  const certainty = checkOverstatedCertainty(l1);
+  assert.deepEqual(certainty.map((f) => [f.sectionId, f.criterionId, f.points]), [
+    ['introduction', 'intro_voice', 0.5],
+    ['body', 'body_voice', 0.5],
+  ]);
+  assert.match(certainty[1].explanation, /"undeniably"/);
+  assert.doesNotMatch(certainty[1].explanation, /"certainly"/, 'quoted words are not the student\'s claim');
+
+  const you = checkSecondPerson(l1);
+  assert.equal(you.sectionId, 'introduction');
+  assert.equal(you.points, 0.5);
+
+  const short = checkDiscussionParagraphs(l1);
+  assert.equal(short.note, true);
+  const disc = baseline.rubricScores.find((s) => s.sectionId === 'discussion');
+  assert.ok(!disc.deductionReasons.some((r) => /fewer than 3/.test(r.category)));
+  assert.ok(disc.coachingTips.some((t) => /give it 3/.test(t)));
+});
