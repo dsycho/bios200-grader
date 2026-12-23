@@ -33,6 +33,8 @@ const COMMON_TYPOS = [
   { wrong: /\bpregnacy\b/gi, right: 'pregnancy', note: 'Misspelled word' },
   { wrong: /\bsignificanly\b/gi, right: 'significantly', note: 'Misspelled word' },
   { wrong: /\bstudys\b/gi, right: 'studies', note: 'Misspelled plural noun' },
+  { wrong: /\bvise[\s-]versa\b/gi, right: 'vice versa', note: 'Misspelled phrase' },
+  { wrong: /\bunideal\b/gi, right: 'not ideal', note: 'Not a standard English word' },
   { wrong: /\bthier\b/gi, right: 'their', note: 'Typographical error' },
   { wrong: /\bteh\b/gi, right: 'the', note: 'Typographical error' },
   { wrong: /\badn\b/gi, right: 'and', note: 'Typographical error' },

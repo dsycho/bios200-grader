@@ -496,6 +496,28 @@ export function lintInTextCitations(manuscriptParagraphs, paragraphSections, kno
       if (sitsAfterSentenceEnd(yMatch.index, yMatch.index + yMatch[0].length)) pushPlacementError(yMatch[0]);
     }
 
+    // Author named in running text with a malformed "et al." ("Walker et. al tested…"), outside any parentheses and
+    // not followed by "(Year)" (those are checked with the citation itself)
+    const narrativeEtAlRegex = /\b(\p{Lu}[\p{L}'’-]+)\s+(et\.\s+al\.?|et\s+al\b(?!\.))(?!\s*\(\s*(?:19|20)\d{2})/gu;
+    let etAlMatch;
+    while ((etAlMatch = narrativeEtAlRegex.exec(para.text)) !== null) {
+      const before = para.text.slice(0, etAlMatch.index);
+      const insideParens = (before.match(/\(/g) || []).length > (before.match(/\)/g) || []).length;
+      if (insideParens || skipWord(etAlMatch[1])) continue;
+      errors.push({
+        type: 'intext',
+        rule: 'pechenik_intext',
+        severity: 'moderate',
+        paragraphIndex: para.index,
+        section,
+        citationText: etAlMatch[0],
+        segment: etAlMatch[0],
+        message: /^et\./.test(etAlMatch[2])
+          ? `Do not place a period after "et" — "${etAlMatch[0]}" should be "${etAlMatch[1]} et al.".`
+          : `Missing period after "et al." — "${etAlMatch[0]}" should be "${etAlMatch[1]} et al.".`,
+      });
+    }
+
     // Check trailing / clumped end-of-paragraph citations in body/intro paragraphs
     const wordCount = (para.text.match(/[A-Za-z0-9]+/g) || []).length;
     if ((section === 'body' || section === 'introduction') && wordCount >= 75 && paraMatches.length > 0) {
@@ -756,8 +778,21 @@ function extractAllAuthorSurnames(authorBlock) {
   return surnames;
 }
 
+// A times-cited tag some classes add after each entry ("(1x)", "(3×)", "(cited 2 times)") is not part of the reference
+const TIMES_CITED_TAG_RE = /\s*\((?:cited\s*)?\d{1,3}\s*[x×]\)\.?\s*$|\s*\(cited\s+\d{1,3}\s+times?\)\.?\s*$/i;
+
+/** Drops a trailing times-cited tag and repairs DOI links that page reading (OCR) split or misread. */
+export function cleanReferenceText(text) {
+  let t = String(text || '').trim().replace(TIMES_CITED_TAG_RE, '').trim();
+  // OCR reads the "j." that starts Elsevier DOI suffixes as ";." ("10.1016/;.abc…")
+  t = t.replace(/(doi\.org\/10\.\d{4,9}\/);\./gi, '$1j.');
+  // A DOI broken across lines after a period ("…/abcd. 12345") at the end of the entry is one DOI
+  t = t.replace(/(https?:\/\/(?:dx\.)?doi\.org\/10\.\d{4,9}\/\S*\.)\s+([A-Za-z0-9][\w.\-]*)$/i, '$1$2');
+  return t;
+}
+
 function parseSingleReferenceEntry(para, idx, declaredType, std = resolveGradingStandard()) {
-  const raw = para.text.trim();
+  const raw = cleanReferenceText(para.text);
   const errors = [];
 
   // Extract DOI if present — including bare DOIs jammed directly after a period/pages ("13:105.10.3390/..." or "Science.10.1016/...")
@@ -870,7 +905,24 @@ function parseSingleReferenceEntry(para, idx, declaredType, std = resolveGrading
   let title = '';
   let journalBlock = '';
   const volIssuePagesRegex = /(?:\s+|(?<=[A-Za-z]\.))(\d{1,4})\s*(?:\(([^)]+)\))?\s*:\s*([A-Za-z0-9\-–]+(?:\.e\d+)?)\.?$/;
-  const volMatch = withoutLinks.match(volIssuePagesRegex);
+  // A link the page reading split with spaces leaves pieces after it; the volume and pages come before the link
+  const beforeFirstLink = afterYearText.replace(/\s*https?:\/\/[\s\S]*$/i, '').replace(/\s+/g, ' ').trim().replace(/[.\s]+$/, '');
+  // Page reading can turn the colon in "21(4): 310-322" into a period; "Vol(Issue). Pages" is still volume and pages
+  const ocrColonRegex = /\s+(\d{1,4})\s*\(([^)]+)\)\s*\.\s*([A-Za-z]?\d[\d\-–]*)\.?$/;
+  let volSource = withoutLinks;
+  let volMatch = null;
+  for (const [text, re] of [
+    [withoutLinks, volIssuePagesRegex],
+    [beforeFirstLink, volIssuePagesRegex],
+    [withoutLinks, ocrColonRegex],
+    [beforeFirstLink, ocrColonRegex],
+  ]) {
+    volMatch = text.match(re);
+    if (volMatch) {
+      volSource = text;
+      break;
+    }
+  }
 
   let volume = null;
   let issue = null;
@@ -881,7 +933,7 @@ function parseSingleReferenceEntry(para, idx, declaredType, std = resolveGrading
     volume = volMatch[1];
     issue = volMatch[2] || null;
     pages = volMatch[3];
-    const beforeVol = withoutLinks.slice(0, volMatch.index).trim();
+    const beforeVol = volSource.slice(0, volMatch.index).trim();
     const titleJournalSplit = beforeVol.match(/^([\s\S]+?[.?!])\s+([^.?!]+(?:\.[^.?!]+)*\.?)$/);
     if (titleJournalSplit) {
       title = titleJournalSplit[1].replace(/\.$/, '').trim();
@@ -927,7 +979,9 @@ function parseSingleReferenceEntry(para, idx, declaredType, std = resolveGrading
     !issue &&
     !(std.pechenik.allowMissingIssueForArticleNumberOrVolumeOnly !== false && isArticleNumber) &&
     !/\b(?:Science|Nature|Oecologia|eLife|Cell|Midwifery|Biology|BJOG)\b/i.test(journal) &&
-    !/\bNeuropsychiatr(?:ic)?\.?\s+Dis(?:ease)?\.?\s+(?:and\s+)?Treat/i.test(journal)
+    !/\bNeuropsychiatr(?:ic)?\.?\s+Dis(?:ease)?\.?\s+(?:and\s+)?Treat/i.test(journal) &&
+    // Elsevier and Frontiers journals publish volumes without issue numbers
+    !/^10\.(?:1016|3389)\//.test(doi || '')
   ) {
     errors.push(`Missing issue number in "${volume}: ${pages}" — include Vol(Issue): Pages when paginated by issue.`);
   }

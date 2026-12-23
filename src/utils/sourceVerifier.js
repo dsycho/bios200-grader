@@ -231,6 +231,8 @@ export function classifyVerificationResult(
       status: VERIFICATION_STATUS.UNVERIFIABLE,
       discrepancies: [],
       summary: `Could not complete live lookup (${apiErrors.join('; ')}). Manual verification required.`,
+      // The services could not be reached: says nothing about the source itself
+      lookupFailed: true,
       verifiedRecord: null,
       abstract: null,
       isWithinRecency: ref.year ? ref.year >= cutoffYear : null,
