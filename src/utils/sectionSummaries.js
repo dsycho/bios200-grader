@@ -73,14 +73,16 @@ export function bibErrorKind(message) {
   if (/APA-style parentheses around year/i.test(m)) return 'year in parentheses';
   if (/written APA-style/i.test(m)) return 'APA-style volume/pages';
   if (/Uses "&"/i.test(m)) return '"&" in author list';
+  if (/Missing "and" before the final author/i.test(m)) return 'missing "and" before final author';
   if (/Uses "et al\."/i.test(m)) return '"et al." instead of all authors';
   if (/First name spelled out/i.test(m)) return 'first names spelled out';
   if (/Title Case/i.test(m)) return 'title in Title Case';
-  if (/unabbreviated word/i.test(m)) return 'journal not abbreviated';
+  if (/Species epithet capitalized|Capitalized species epithet/i.test(m)) return 'capitalized species epithet';
+  if (/unabbreviated word|Mixes unabbreviated/i.test(m)) return 'mixed journal abbreviations';
   if (/Missing issue number/i.test(m)) return 'no issue number';
   if (/Missing volume/i.test(m)) return 'no volume/pages';
   if (/Missing DOI/i.test(m)) return 'no DOI';
-  if (/not formatted as an active URL/i.test(m)) return 'DOI not a https://doi.org link';
+  if (/Missing space before bare DOI|not formatted as an active URL/i.test(m)) return 'DOI not a https://doi.org link';
   if (/hanging indent/i.test(m)) return 'no hanging indent';
   if (/Not alphabetized/i.test(m)) return 'not alphabetical';
   if (/Missing publication year/i.test(m)) return 'no year';
@@ -112,6 +114,7 @@ export function acronymIssueShort(explanation) {
   const e = explanation || '';
   let m;
   if ((m = e.match(/Acronym "([^"]+)" is used \d+ times without being defined/))) return `${m[1]} never defined`;
+  if ((m = e.match(/Bare acronym "([^"]+)" is used without introducing/))) return `${m[1]} never introduced after full term`;
   if ((m = e.match(/Acronym "([^"]+)" is used at .* before it is defined/))) return `${m[1]} used before it's defined`;
   if ((m = e.match(/Acronym "([^"]+)" is introduced at .* but never used/))) return `${m[1]} defined but never used`;
   if ((m = e.match(/Acronym "([^"]+)" is defined repeatedly/))) return `${m[1]} defined more than once`;
@@ -137,6 +140,7 @@ export function consistencyIssueShort(explanation) {
   if (/straight and curly apostrophes/i.test(e)) return 'straight and curly apostrophes mixed';
   if (/ordinals/i.test(e)) return '"3rd" and "third" styles mixed';
   if (/italicization of "et al\."/i.test(e)) return '"et al." italics inconsistent';
+  if (/species epithet/i.test(e)) return 'species epithet capitalized';
   if (/should be italicized|not italicized|unitalicized/i.test(e)) return 'species name not italicized';
   return shorten(e.split(/[:(—]/)[0].replace(/\.$/, ''), 50);
 }

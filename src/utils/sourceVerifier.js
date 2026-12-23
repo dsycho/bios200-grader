@@ -341,9 +341,10 @@ export function classifyVerificationResult(
     discrepancies.push(`Source type "${record.type}" may not be a peer-reviewed journal article.`);
   }
 
-  // Check 10-year recency window
+  // Check 10-year recency window (borderline = 1 year past cutoff, e.g., 2016 in 2027 -> 0 pts tip)
   const effectiveYear = record.year || ref.year;
   const isWithinRecency = effectiveYear ? effectiveYear >= cutoffYear : true;
+  const isBorderlineRecency = Boolean(effectiveYear && effectiveYear === cutoffYear - 1);
 
   if (!isWithinRecency) {
     return {
@@ -351,12 +352,17 @@ export function classifyVerificationResult(
       status: VERIFICATION_STATUS.OUT_OF_DATE,
       discrepancies: [
         ...discrepancies,
-        `Published in ${effectiveYear}, outside the ${recencyYears}-year recency window (cutoff: ${cutoffYear}).`,
+        isBorderlineRecency
+          ? `Published in ${effectiveYear}, borderline right past the ${recencyYears}-year cutoff (${cutoffYear}) — comment-only tip (0 pts, still counted).`
+          : `Published in ${effectiveYear}, outside the ${recencyYears}-year recency window (cutoff: ${cutoffYear}).`,
       ],
-      summary: `Verified peer-reviewed article in ${record.journal || 'journal'}, but published in ${effectiveYear} (> ${recencyYears} years old).`,
+      summary: isBorderlineRecency
+        ? `Verified peer-reviewed article in ${record.journal || 'journal'} (${effectiveYear}) — borderline recency (comment-only tip, 0 pts).`
+        : `Verified peer-reviewed article in ${record.journal || 'journal'}, but published in ${effectiveYear} (> ${recencyYears} years old).`,
       verifiedRecord: record,
       abstract: record.abstract || null,
       isWithinRecency: false,
+      isBorderlineRecency,
       isPeerReviewed: record.isPeerReviewed,
       inferredArticleKind: record.inferredArticleKind,
     };

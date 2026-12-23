@@ -113,7 +113,7 @@ test('PDF paragraphs: flush-left references split into entries; a later list, a 
     ...paras.slice(paras.findIndex((p) => p.text === 'References') + 1),
   ]);
   assert.deepEqual(l2.references.map((r) => `${r.firstAuthorLast} ${r.year}`), ['Adams 2023', 'Ng 2024']);
-  assert.ok(l2.references.every((r) => r.errors.some((e) => /Missing hanging indent/.test(e))));
+  assert.ok(l2.references.every((r) => l2.referenceListErrors.some((e) => e.rule === 'hanging_indent' && e.refId === r.id)));
 });
 
 test('Word files: a reference’s highlight color is the one behind its words, not its paragraph mark', () => {
@@ -229,6 +229,6 @@ test('Page pictures: a made-up reference page is read with the bundled OCR engin
     'two entries, with years, typed by the green/orange legend read from the page',
   );
   assert.ok(l2.references.every((r) => /https:\/\/doi\.org\/10\.1000\/(?:jpe\.2023\.0101|ele\.2024\.4402)/.test(r.raw)), 'links are read');
-  assert.ok(l2.references.every((r) => r.errors.some((e) => /Missing hanging indent/.test(e))));
+  assert.ok(l2.references.every((r) => l2.referenceListErrors.some((e) => e.rule === 'hanging_indent' && e.refId === r.id)));
   assert.deepEqual(l2.crossCheck.unusedReferences, []);
 });

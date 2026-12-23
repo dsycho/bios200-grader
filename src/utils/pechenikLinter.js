@@ -187,7 +187,59 @@ const KNOWN_LATIN_GENERA = new Set([
   'Quercus', 'Mirounga', 'Carcharodon', 'Megaptera', 'Ursus', 'Canis', 'Felis',
   'Panthera', 'Apis', 'Danaus', 'Plasmodium', 'Candida', 'Aspergillus', 'Chlamydia',
   'Proteus', 'Listeria', 'Campylobacter', 'Shigella', 'Yersinia', 'Treponema',
+  'Enterobacter', 'Clostridioides', 'Borrelia', 'Rickettsia', 'Neisseria',
+  'Haemophilus', 'Serratia', 'Acinetobacter', 'Fusobacterium', 'Trypanosoma',
+  'Leishmania', 'Cryptococcus', 'Trichoderma', 'Phytophthora', 'Plasmodium',
 ]);
+
+const NON_EPITHET_CAPS = new Set([
+  'The', 'And', 'For', 'With', 'From', 'Are', 'Was', 'Were', 'Can', 'May', 'Has', 'Had',
+  'Have', 'Its', 'Into', 'Over', 'Under', 'Upon', 'Within', 'Without', 'Across', 'Through',
+  'Between', 'During', 'After', 'Before', 'Than', 'That', 'This', 'These', 'Those', 'Which',
+  'Using', 'Used', 'Model', 'Models', 'Mice', 'Mouse', 'Rat', 'Rats', 'Cell', 'Cells',
+  'Strain', 'Strains', 'Species', 'Infection', 'Infections', 'Bacteria', 'Bacterial',
+  'Fungi', 'Fungal', 'Genus', 'Family', 'Order', 'Class', 'Phylum', 'Group', 'Groups',
+  'Type', 'Types', 'Complex', 'System', 'Systems', 'Pathway', 'Pathways', 'Induced',
+  'Associated', 'Mediated', 'Driven', 'Derived', 'Dependent', 'Related', 'Like', 'Rich',
+  'Free', 'Based', 'Level', 'Levels', 'Growth', 'Biofilm', 'Biofilms', 'Colonization',
+  'Gut', 'Brain', 'Host', 'Human', 'Humans', 'In', 'On', 'At', 'By', 'Of', 'Or', 'To', 'As', 'Is', 'Be',
+]);
+
+const KNOWN_ABBREV_EPITHETS = new Set([
+  'Coli', 'Harveyi', 'Musculus', 'Sapiens', 'Melanogaster', 'Elegans', 'Cerevisiae',
+  'Rubra', 'Reticulata', 'Leonina', 'Rhamnosus', 'Longum', 'Muciniphila', 'Butyricum',
+  'Hominis', 'Aeruginosa', 'Aureus', 'Pylori', 'Subtilis', 'Thaliana', 'Cholerae',
+  'Fischeri', 'Enterica', 'Typhimurium', 'Pneumoniae', 'Difficile', 'Albicans',
+]);
+
+/**
+ * Finds Latin binomials where the species epithet is improperly capitalized
+ * (e.g., "Vibrio Harveyi", "Escherichia Coli", "E. Coli").
+ */
+export function findCapitalizedSpeciesEpithets(text) {
+  if (!text) return [];
+  const found = [];
+  const seen = new Set();
+  const re = /\b([A-Z][a-z]{2,18}|[A-Z]\.)\s+([A-Z][a-z]{2,20})\b/g;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const genus = m[1];
+    const epithet = m[2];
+    if (NON_EPITHET_CAPS.has(epithet)) continue;
+    const isFullGenus = KNOWN_LATIN_GENERA.has(genus);
+    const isAbbrevGenus = /^[A-Z]\.$/.test(genus) && KNOWN_ABBREV_EPITHETS.has(epithet);
+    if (!isFullGenus && !isAbbrevGenus) continue;
+    const term = `${genus} ${epithet}`;
+    const key = term.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    found.push({
+      term,
+      correction: `${genus} ${epithet.toLowerCase()}`,
+    });
+  }
+  return found;
+}
 
 const SCRIPTURE_CITATION_REGEX = /^(?:Genesis|Gen\.?|Exodus|Exod\.?|Leviticus|Numbers|Deut(?:eronomy)?\.?|Joshua|Judges|Ruth|[12]\s*Sam(?:uel)?\.?|[12]\s*Kings|[12]\s*Chron(?:icles)?\.?|Ezra|Nehemiah|Esther|Job|Psalms?|Ps\.?|Prov(?:erbs)?\.?|Eccl(?:esiastes)?\.?|Isaiah|Isa\.?|Jeremiah|Jer\.?|Ezekiel|Daniel|Matthew|Matt\.?|Mark|Luke|John|Acts|Romans|Rom\.?|[12]\s*Cor(?:inthians)?\.?|Galatians|Gal\.?|Ephesians|Eph\.?|Philippians|Phil\.?|Colossians|Col\.?|[12]\s*Thess\.?|[12]\s*Tim(?:othy)?\.?|Titus|Philemon|Hebrews|Heb\.?|James|[12]\s*Peter|[123]\s*John|Jude|Revelation|Rev\.?)\s+\d+/i;
 
@@ -239,13 +291,14 @@ export function lintInTextCitations(manuscriptParagraphs, paragraphSections, kno
       });
     }
 
-    // A citation placed after the sentence's period, e.g. "…by 12%. (Smith et al., 2024) The effect…".
-    // ". (Cite)." is left to the stray-period check in writingConsistency.
-    const sitsAfterSentenceEnd = (start, end) => {
-      const before = para.text.slice(Math.max(0, start - 12), start);
-      if (!/[.!?]["”’]?\s+$/.test(before)) return false;
-      if (/\b(?:e\.g|i\.e|al|etc|vs|approx|Figs?|cf|ca)\.\s+$/i.test(before)) return false;
-      return !/^\s*\./.test(para.text.slice(end, end + 2));
+    // A citation placed after the sentence's period, with or without a space:
+    // e.g. "…by 12%. (Smith et al., 2024)", "systems.(Gandhi et al. 2021)", or "…emotions. (Singh et al., 2023)."
+    const sitsAfterSentenceEnd = (start) => {
+      const before = para.text.slice(Math.max(0, start - 14), start);
+      if (!/[A-Za-z0-9%)]["”’]?[.!?]["”’]?\s*$/.test(before)) return false;
+      if (/\b(?:e\.g|i\.e|al|etc|vs|approx|Figs?|cf|ca)\.\s*$/i.test(before)) return false;
+      if (/\b[A-Z]\.\s*$/.test(before)) return false; // author initial like "A. (2025)"
+      return true;
     };
     const pushPlacementError = (citationText) => {
       errors.push({
@@ -444,18 +497,9 @@ export function lintInTextCitations(manuscriptParagraphs, paragraphSections, kno
 
       if (allAtEnd && (lastGroupCount >= 2 || paraMatches.length === 1)) {
         const msg = lastGroupCount >= 2
-          ? `Clumped end-of-paragraph citation (${lastGroupCount} sources grouped at end of a ${wordCount}-word paragraph); Pechenik/BIOS200 requires immediate citation after each specific claim.`
-          : `Single trailing end-of-paragraph citation in a ${wordCount}-word paragraph; place citations immediately after specific results and claims.`;
+          ? `Clumped end-of-paragraph citation (${lastGroupCount} sources grouped at end of a ${wordCount}-word paragraph); tip: cite immediately after each specific claim.`
+          : `Single trailing end-of-paragraph citation in a ${wordCount}-word paragraph; tip: place citations immediately after specific results and claims.`;
         clumpedParagraphs.push({
-          paragraphIndex: para.index,
-          section,
-          citationText: paraMatches[paraMatches.length - 1].fullMatch,
-          message: msg,
-        });
-        errors.push({
-          type: 'intext',
-          rule: 'clumped_or_trailing_citation',
-          severity: 'moderate',
           paragraphIndex: para.index,
           section,
           citationText: paraMatches[paraMatches.length - 1].fullMatch,
@@ -466,7 +510,7 @@ export function lintInTextCitations(manuscriptParagraphs, paragraphSections, kno
 
     // Lint each individual citation inside parenthetical groups
     for (const pm of paraMatches) {
-      if (sitsAfterSentenceEnd(pm.startOffset, pm.endOffset)) pushPlacementError(pm.fullMatch);
+      if (sitsAfterSentenceEnd(pm.startOffset)) pushPlacementError(pm.fullMatch);
       const segments = pm.inner.split(/\s*;\s*/).filter(Boolean);
 
       for (const seg of segments) {
@@ -609,24 +653,29 @@ function isTitleCaseViolation(title) {
 }
 
 function checkJournalAbbreviation(journal) {
-  if (!journal) return null;
+  if (!journal) return { status: 'unknown', message: null };
   const cleaned = journal.replace(/[.,;:\s]+$/g, '').trim();
-  if (!cleaned) return null;
+  if (!cleaned) return { status: 'unknown', message: null };
 
   const words = cleaned.split(/\s+/).filter(Boolean);
   // Single-word titles (Science, Nature, Oecologia, Cell, eLife, etc.) must NOT be abbreviated
   if (words.length === 1) {
     const lower = cleaned.toLowerCase();
-    if (SINGLE_WORD_JOURNALS.has(lower)) return null;
+    if (SINGLE_WORD_JOURNALS.has(lower)) return { status: 'single_word', message: null };
     if (cleaned.endsWith('.')) {
-      return `Single-word journal title "${cleaned}" should not be abbreviated in Pechenik style.`;
+      return {
+        status: 'single_word_abbrev_error',
+        message: `Single-word journal title "${cleaned}" should not be abbreviated in Pechenik style.`,
+      };
     }
-    return null;
+    return { status: 'single_word', message: null };
   }
 
-  // Multi-word journal: flag unabbreviated standard words
+  // Multi-word journal: classify as unabbreviated (full) vs abbreviated so consistent style can be waived
   const unabbreviatedFound = [];
+  let hasAbbrevDot = false;
   for (const w of words) {
+    if (w.endsWith('.') && w.length >= 2) hasAbbrevDot = true;
     const bare = w.replace(/\.$/, '');
     if (UNABBREVIATED_JOURNAL_WORDS.includes(bare) && !w.endsWith('.')) {
       unabbreviatedFound.push(w);
@@ -634,22 +683,81 @@ function checkJournalAbbreviation(journal) {
   }
 
   if (unabbreviatedFound.length > 0) {
-    return `Multi-word journal title "${cleaned}" contains unabbreviated word(s): ${unabbreviatedFound.join(', ')}. Abbreviate per Pechenik QuickGuide (e.g., "J.", "Biol.", "Ecol.", "Sci.", "Chem.", "Neurosci.").`;
+    return {
+      status: 'unabbreviated',
+      message: `Multi-word journal title "${cleaned}" contains unabbreviated word(s): ${unabbreviatedFound.join(', ')} (inconsistent with abbreviated journals elsewhere in bibliography).`,
+    };
   }
 
-  return null;
+  return { status: hasAbbrevDot ? 'abbreviated' : 'neutral_multi', message: null };
+}
+
+function editDistanceLinter(a, b) {
+  const dp = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j += 1) dp[0][j] = j;
+  for (let i = 1; i <= a.length; i += 1) {
+    for (let j = 1; j <= b.length; j += 1) {
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+  }
+  return dp[a.length][b.length];
+}
+
+// Resilient leading surname extraction: never skip to a later coauthor when author #1 has
+// a stray period ("Gandhi. K., Khan. S., Patrikar, K.") or missing comma ("Davio C., Pereira A.")
+function extractLeadAuthorSurname(authorBlock) {
+  const trimmed = (authorBlock || '').trim();
+  if (!trimmed) return '';
+  // 1. Standard or stray-period 1–2 word surname before comma/period + initial ("Santaliz Casiano, A." or "Gandhi. K.")
+  const strict = trimmed.match(REF_LEAD_SURNAME_REGEX);
+  if (strict) return strict[1].trim();
+  // 2. Missing comma before initial ("Davio C., Pereira A." or "Santaliz Casiano A.")
+  const noComma = trimmed.match(/^((?:(?:de|van|von|der|den|del|la|le|da|di|dos|du)\s+)*\p{Lu}[\p{L}'’-]+(?:\s+\p{Lu}[\p{L}'’-]+)?)\s+\p{Lu}\./u);
+  if (noComma) return noComma[1].trim();
+  // 3. Fallback: first capitalized surname token at the start of authorBlock
+  const fallback = trimmed.match(/^((?:(?:de|van|von|der|den|del|la|le|da|di|dos|du)\s+)*\p{Lu}[\p{L}'’-]+)/u);
+  return fallback ? fallback[1].trim() : '';
+}
+
+function extractAllAuthorSurnames(authorBlock) {
+  const trimmed = (authorBlock || '').trim();
+  if (!trimmed) return [];
+  const surnames = [];
+  const lead = extractLeadAuthorSurname(trimmed);
+  if (lead) surnames.push(lead);
+
+  // Match subsequent coauthors separated by comma or "and"/"&" even if missing a comma or using a stray period
+  const coauthorRe = /(?:,\s*(?:and\s+|&\s*)?|\band\s+|&\s*)((?:(?:de|van|von|der|den|del|la|le|da|di|dos|du)\s+)*\p{Lu}[\p{L}'’-]{1,})(?:[,.]\s*|\s+)(?=\p{Lu}\.|\p{Lu}[\p{L}'’-]*\b)/gu;
+  let m;
+  while ((m = coauthorRe.exec(trimmed)) !== null) {
+    const candidate = m[1].trim();
+    if (!candidate) continue;
+    // Skip single-letter initials accidentally captured
+    if (candidate.length <= 2 && /^[A-Z]\.?$/.test(candidate)) continue;
+    if (surnames.length === 0 || surnames[surnames.length - 1].toLowerCase() !== candidate.toLowerCase()) {
+      if (surnames.length === 1 && m.index === 0) continue;
+      surnames.push(candidate);
+    }
+  }
+  return surnames;
 }
 
 function parseSingleReferenceEntry(para, idx, declaredType) {
   const raw = para.text.trim();
   const errors = [];
 
-  // Extract DOI if present
+  // Extract DOI if present — including bare DOIs jammed directly after a period/pages ("13:105.10.3390/..." or "Science.10.1016/...")
   const doiMatch =
     raw.match(/(?:https?:\/\/(?:dx\.)?doi\.org\/|doi\s*:\s*)(10\.\d{4,9}\/[^\s,;<>]+)/i) ||
-    raw.match(/(?:^|\s)(10\.\d{4,9}\/[^\s,;<>]+)/); // bare "10.xxxx/…" (still flagged as not an active link)
+    raw.match(/(?:^|[\s.,;:()\]])(10\.\d{4,9}\/[^\s,;<>]+)/);
   const doi = doiMatch ? doiMatch[1].replace(/[.)]+$/, '') : null;
   const hasActiveDoiLink = Boolean(raw.match(/https?:\/\/(?:dx\.)?doi\.org\/10\.\d{4,9}\//i));
+  const hasJammedDoi = Boolean(
+    doi &&
+      !hasActiveDoiLink &&
+      /(?:[^\s/:])10\.\d{4,9}\//.test(raw) &&
+      !/doi\s*:\s*10\.\d{4,9}\//i.test(raw),
+  );
 
   // Extract any non-DOI URL
   const urlMatches = raw.match(/https?:\/\/[^\s<>]+/gi) || [];
@@ -698,7 +806,7 @@ function parseSingleReferenceEntry(para, idx, declaredType) {
   const authorBlock = yearIndex > 0 ? raw.slice(0, yearIndex).trim().replace(/[.,\s]+$/, '') : raw.split(/\.\s+/)[0];
 
   if (/&/.test(authorBlock)) {
-    errors.push('Uses "&" in author list — Pechenik uses "and" or comma separation, never "&".');
+    errors.push('Uses "&" in author list — Pechenik uses "and" before the final author, never "&".');
   }
 
   if (/\bet\.?\s+al\.?/i.test(authorBlock)) {
@@ -706,28 +814,33 @@ function parseSingleReferenceEntry(para, idx, declaredType) {
   }
 
   // Check for spelled-out first names (e.g. "Erny, Daniel" or "Moser, Susanne C.")
-  // Require a surname (not an initial ending in ".") immediately before the comma so "Last1, F.M., Last2, F.M." is accepted.
   const spelledOutMatch = authorBlock.match(/\b([A-Z][A-Za-z'’-]{2,}),\s+([A-Z][a-z]{2,})(?:\s+[A-Z]\.?)?(?=,|$|\s+(?:and|&)\b)/);
   if (spelledOutMatch && !/^(?:Jr|Sr|II|III|IV|De|Van|Von|Del|La|Le)$/i.test(spelledOutMatch[2])) {
     errors.push(`First name spelled out ("${spelledOutMatch[2]}") — Pechenik requires initials after surname (e.g., "Last, F.M.").`);
   }
 
-  // Extract first and second author surnames for cross-checking & alphabetization
-  const surnameMatches = [...authorBlock.matchAll(/(?:^|,\s*(?:and\s+)?|\band\s+)(\p{L}[\p{L}'’-]+(?:\s+(?:de|van|von|del|la)\s+\p{L}[\p{L}'’-]+)?),\s*\p{L}/giu)];
-  const leadSurname = authorBlock.match(REF_LEAD_SURNAME_REGEX)?.[1];
-  const firstAuthorLast = leadSurname
-    ? leadSurname.trim()
-    : surnameMatches[0]
-      ? surnameMatches[0][1].trim()
-      : (authorBlock.match(/^(\p{Lu}[\p{L}'’-]+)/u)?.[1] || '');
-  const secondAuthorLast = surnameMatches[1] ? surnameMatches[1][1].trim() : null;
-  const authorCount = Math.max(surnameMatches.length, authorBlock ? 1 : 0);
+  // Resiliently extract first and coauthor surnames (never skips to a later coauthor on punctuation slips)
+  const firstAuthorLast = extractLeadAuthorSurname(authorBlock);
+  const allSurnames = extractAllAuthorSurnames(authorBlock);
+  const secondAuthorLast = allSurnames.length >= 2 ? allSurnames[1] : null;
+  const authorCount = Math.max(allSurnames.length, authorBlock ? 1 : 0);
 
-  // Strip DOI/URL from afterYearText to parse Title and Journal/Vol(Issue):Pages
+  // Require "and" before the final author when 2+ authors are listed (and not already flagged for "&" or "et al.")
+  if (
+    authorCount >= 2 &&
+    !/&/.test(authorBlock) &&
+    !/\bet\.?\s+al\.?/i.test(authorBlock) &&
+    !/\band\b/i.test(authorBlock)
+  ) {
+    errors.push('Missing "and" before the final author in the bibliography (use "Last, F.M., and Last, F.M.").');
+  }
+
+  // Strip DOI/URL from afterYearText (including jammed DOIs like "13:105.10.3390/..." or "Science.10.1016/...")
   const withoutLinks = afterYearText
-    .replace(/https?:\/\/\S+/gi, '')
-    .replace(/doi\s*:\s*\S+/gi, '')
-    .replace(/(?:^|\s)10\.\d{4,9}\/\S+/g, ' ')
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/doi\s*:\s*\S+/gi, ' ')
+    .replace(/(?:^|[\s.,;:()\]])10\.\d{4,9}\/\S+/g, ' ')
+    .replace(/\s+/g, ' ')
     .trim()
     .replace(/[.\s]+$/, '');
 
@@ -747,7 +860,6 @@ function parseSingleReferenceEntry(para, idx, declaredType) {
     issue = volMatch[2] || null;
     pages = volMatch[3];
     const beforeVol = withoutLinks.slice(0, volMatch.index).trim();
-    // Title ends at the sentence-ending period/question mark before the journal name
     const titleJournalSplit = beforeVol.match(/^([\s\S]+?[.?!])\s+([^.?!]+(?:\.[^.?!]+)*\.?)$/);
     if (titleJournalSplit) {
       title = titleJournalSplit[1].replace(/\.$/, '').trim();
@@ -770,13 +882,18 @@ function parseSingleReferenceEntry(para, idx, declaredType) {
     errors.push(`Article title appears in Title Case ("${title.slice(0, 65)}${title.length > 65 ? '…' : ''}") — Pechenik requires Sentence case.`);
   }
 
-  // Check journal abbreviation
-  const journalErr = checkJournalAbbreviation(journal);
-  if (journalErr) {
-    errors.push(journalErr);
+  // Check improperly capitalized species epithets in bibliography title (e.g. "Vibrio Harveyi")
+  for (const ep of findCapitalizedSpeciesEpithets(title)) {
+    errors.push(`Species epithet capitalized in "${ep.term}" — binomial nomenclature requires lowercase epithet ("${ep.correction}").`);
   }
 
-  // Check volume / issue / pages
+  // Evaluate journal abbreviation (consistent full names are waived at the list level in lintReferenceList)
+  const journalCheck = checkJournalAbbreviation(journal);
+  if (journalCheck.status === 'single_word_abbrev_error' && journalCheck.message) {
+    errors.push(journalCheck.message);
+  }
+
+  // Check volume / issue / pages (colon spacing after volume/issue is waived)
   const apaVolume = !volume ? withoutLinks.match(/,\s*(\d{1,4})\s*(\(\s*[\w–-]+\s*\))?\s*,\s*([A-Za-z]?\d[\w–-]*)\s*$/) : null;
   if (apaVolume) {
     const fixed = `${apaVolume[1]}${apaVolume[2] ? apaVolume[2].replace(/\s+/g, '') : ''}: ${apaVolume[3]}`;
@@ -785,7 +902,6 @@ function parseSingleReferenceEntry(para, idx, declaredType) {
     errors.push('Missing volume and/or page numbers (expected "Vol(Issue): Pages." or "Vol: Pages.").');
   } else if (
     !issue &&
-    // A single article number (e.g. "9780", "e59826") means the journal is not paginated by issue
     !/^[eE]?\d+$/.test(String(pages).trim()) &&
     !/\b(?:Science|Nature|Oecologia|eLife|Cell|Midwifery|Biology|BJOG)\b/i.test(journal) &&
     !/\bNeuropsychiatr(?:ic)?\.?\s+Dis(?:ease)?\.?\s+(?:and\s+)?Treat/i.test(journal)
@@ -793,16 +909,13 @@ function parseSingleReferenceEntry(para, idx, declaredType) {
     errors.push(`Missing issue number in "${volume}: ${pages}" — include Vol(Issue): Pages when paginated by issue.`);
   }
 
-  // Check active DOI link
+  // Check active DOI link (distinguish jammed bare DOI vs missing DOI)
   if (!doi) {
     errors.push('Missing DOI — BIOS200 rubric requires an active DOI link (https://doi.org/...).');
+  } else if (hasJammedDoi) {
+    errors.push('Missing space before bare DOI — separate with a space and format as an active URL ("https://doi.org/...").');
   } else if (!hasActiveDoiLink) {
     errors.push('DOI is not formatted as an active URL (use "https://doi.org/..." instead of bare "doi:...").');
-  }
-
-  // Hanging indent, when the file shows it: Word paragraph formatting, or a PDF entry whose wrapped lines start at its first line's margin
-  if (para.hasHangingIndent === false) {
-    errors.push('Missing hanging indent on reference entry (wrapped lines should be indented under the first line).');
   }
 
   return {
@@ -820,11 +933,14 @@ function parseSingleReferenceEntry(para, idx, declaredType) {
     title,
     journal: journal.replace(/\.$/, '').trim(),
     journalBlock,
+    journalAbbrevStatus: journalCheck.status,
+    journalUnabbreviatedMsg: journalCheck.status === 'unabbreviated' ? journalCheck.message : null,
     volume,
     issue,
     pages,
     doi,
     hasActiveDoiLink,
+    hasJammedDoi,
     nonDoiUrls,
     isNonPeerReviewedUrl: Boolean(nonPeerDomain || isHtmlDatabase),
     declaredType, // 'primary' | 'review' | 'unspecified'
@@ -834,11 +950,19 @@ function parseSingleReferenceEntry(para, idx, declaredType) {
   };
 }
 
-// A reference entry starts with a surname (one or two words, any alphabet) followed by an initial:
-// "Santaliz Casiano, A." or, with the periods left out between initials, "Du, LJ."
+// A reference entry starts with a surname (one or two words, any alphabet) followed by comma/period/space + initial(s):
+// handles "Santaliz Casiano, A.", "Du, LJ.", "Gandhi. K.", and "Davio C."
 const REF_SURNAME_PATTERN = String.raw`(?:(?:de|van|von|der|den|del|la|le|da|di|dos|du)\s+)*\p{Lu}[\p{L}'’-]+(?:\s+\p{Lu}[\p{L}'’-]+)?`;
-const REF_ENTRY_START_REGEX = new RegExp(String.raw`^${REF_SURNAME_PATTERN},\s*\p{Lu}{1,3}\.`, 'u');
-const REF_LEAD_SURNAME_REGEX = new RegExp(String.raw`^(${REF_SURNAME_PATTERN}),\s*\p{Lu}`, 'u');
+const REF_ENTRY_START_REGEX = new RegExp(String.raw`^${REF_SURNAME_PATTERN}(?:[,.]\s*|\s+)\p{Lu}{1,3}\.`, 'u');
+const REF_LEAD_SURNAME_REGEX = new RegExp(String.raw`^(${REF_SURNAME_PATTERN})[,.]\s*\p{Lu}`, 'u');
+
+const BIB_TOP_HEADING_RE = /^(?:\d+\.?\s*)?(?:bibliography|literature\s+cited|references|works\s+cited|cited\s+literature|reference\s+list)\s*:?$/i;
+const BIB_PRIMARY_SUBHEADING_RE = /^(?:primary(?:\s+research)?(?:\s+(?:articles?|papers?|sources?|studies|literature))?|research\s+(?:articles?|papers?|sources?|studies))\s*:?$/i;
+const BIB_REVIEW_SUBHEADING_RE = /^review\s+(?:articles?|papers?|sources?|studies|literature)\s*:?$/i;
+
+// Fused subheading prefix (e.g., "Research Papers Smith, J. 2022...", "Research PapersDavio, C.", or "Review Papers: Jones, K. 2021...")
+const BIB_FUSED_PRIMARY_PREFIX_RE = /^(?:(?:bibliography|literature\s+cited|references|works\s+cited)\s*[:.—-]?\s+)?(?:primary\s+(?:research\s+)?(?:articles?|papers?|sources?|studies|literature)|research\s+(?:articles?|papers?|sources?|studies))\s*[:.—-]?\s*(?=(?:\[\d{1,3}\]|\(\d{1,3}\)|\d{1,3}[.)]\s*)?\p{Lu}[\p{L}'’-]+(?:[,.]\s*|\s+)\p{Lu})/iu;
+const BIB_FUSED_REVIEW_PREFIX_RE = /^(?:(?:bibliography|literature\s+cited|references|works\s+cited)\s*[:.—-]?\s+)?(?:review\s+(?:articles?|papers?|sources?|studies|literature))\s*[:.—-]?\s*(?=(?:\[\d{1,3}\]|\(\d{1,3}\)|\d{1,3}[.)]\s*)?\p{Lu}[\p{L}'’-]+(?:[,.]\s*|\s+)\p{Lu})/iu;
 
 // A list of how often each source is cited, placed after the references: "Times cited:" then
 // "Smith (2023): 1" or "Lee et al. (2026): 2". These are notes, not references.
@@ -914,7 +1038,7 @@ export function lintReferenceList(bibliographyParagraphs) {
   let highlightLegend = null;
 
   // Pre-merge any accidentally split bibliography continuation lines (e.g. from double-spaced PDFs)
-  // while skipping standalone page numbers like "12" or "13".
+  // while stripping standalone page numbers, per-entry notes, and fused subheadings.
   const normalizedBibParas = [];
   let numberedEntries = 0;
   for (const para of bibliographyParagraphs) {
@@ -933,13 +1057,26 @@ export function lintReferenceList(bibliographyParagraphs) {
     }
     if (/^\(.*\)$/.test(trimmed) && !/\b(?:19|20)\d{2}\b|doi/i.test(trimmed)) continue;
 
-    const isBibHeading = /^(?:\d+\.?\s*)?(?:bibliography|literature\s+cited|references|works\s+cited|cited\s+literature|reference\s+list)\s*:?$/i.test(trimmed);
+    // Strip subheadings fused onto the start of an entry BEFORE parsing so they never glue onto author #1
+    const fusedPrimary = trimmed.match(BIB_FUSED_PRIMARY_PREFIX_RE);
+    if (fusedPrimary) {
+      normalizedBibParas.push({ ...para, text: 'Primary Research Articles' });
+      trimmed = trimmed.slice(fusedPrimary[0].length).trim();
+    } else {
+      const fusedReview = trimmed.match(BIB_FUSED_REVIEW_PREFIX_RE);
+      if (fusedReview) {
+        normalizedBibParas.push({ ...para, text: 'Review Articles' });
+        trimmed = trimmed.slice(fusedReview[0].length).trim();
+      }
+    }
+
+    const isBibHeading = BIB_TOP_HEADING_RE.test(trimmed);
     const isSubHeading =
       trimmed.length <= 70 &&
-      /^(?:primary\s+(?:research\s+)?(?:articles|sources|studies|literature)|review\s+(?:articles|sources|papers|literature))\s*:?$/i.test(trimmed);
+      (BIB_PRIMARY_SUBHEADING_RE.test(trimmed) || BIB_REVIEW_SUBHEADING_RE.test(trimmed));
 
     if (isBibHeading || isSubHeading) {
-      normalizedBibParas.push(para);
+      normalizedBibParas.push({ ...para, text: trimmed });
       continue;
     }
 
@@ -958,22 +1095,22 @@ export function lintReferenceList(bibliographyParagraphs) {
       /^[A-Z][A-Za-z0-9\-]+\.\s+(?:19|20)\d{2}\b/.test(trimmed);
 
     const prev = normalizedBibParas[normalizedBibParas.length - 1];
+    const prevText = prev ? prev.text.trim() : '';
     const prevIsHeading =
       prev &&
-      (/^(?:\d+\.?\s*)?(?:bibliography|literature\s+cited|references|works\s+cited|cited\s+literature|reference\s+list)\s*:?$/i.test(prev.text.trim()) ||
-        (prev.text.trim().length <= 70 &&
-          /^(?:primary\s+(?:research\s+)?(?:articles|sources|studies|literature)|review\s+(?:articles|sources|papers|literature))\s*:?$/i.test(prev.text.trim())));
+      (BIB_TOP_HEADING_RE.test(prevText) ||
+        (prevText.length <= 70 && (BIB_PRIMARY_SUBHEADING_RE.test(prevText) || BIB_REVIEW_SUBHEADING_RE.test(prevText))));
 
     const prevLooksComplete =
       !prev ||
       prevIsHeading ||
       (/\b(?:19|20)\d{2}\b/.test(prev.text) &&
-        !/,\s*$/.test(prev.text.trim()) &&
-        /(?:https?:\/\/|doi\.org|doi:|\b10\.\d{4,9}\/\S+$|:\s*[A-Za-z0-9\-–]+\.?$|\.\s*$)/i.test(prev.text.trim()));
+        !/,\s*$/.test(prevText) &&
+        /(?:https?:\/\/|doi\.org|doi:|10\.\d{4,9}\/\S+$|:\s*[A-Za-z0-9\-–]+\.?$|\.\s*$)/i.test(prevText));
 
     // A new number ("9. Su, L., …") always starts a new entry
     if (prev && !prevIsHeading && !isNumberedEntry && (!looksLikeNewEntry || !prevLooksComplete)) {
-      prev.text = `${prev.text.trim()} ${trimmed}`;
+      prev.text = `${prevText} ${trimmed}`;
     } else {
       normalizedBibParas.push({ ...para, text: trimmed });
     }
@@ -984,17 +1121,17 @@ export function lintReferenceList(bibliographyParagraphs) {
     if (!trimmed) continue;
 
     // Skip top Bibliography heading
-    if (/^(?:\d+\.?\s*)?(?:bibliography|literature\s+cited|references|works\s+cited|cited\s+literature|reference\s+list)\s*:?$/i.test(trimmed)) {
+    if (BIB_TOP_HEADING_RE.test(trimmed)) {
       continue;
     }
 
-    // Detect Primary vs. Review subheadings
-    if (trimmed.length <= 70 && /^primary\s+(?:research\s+)?(?:articles|sources|studies|literature)\s*:?$/i.test(trimmed)) {
+    // Detect Primary vs. Review subheadings ("Research Papers", "Review Papers", "Primary Research Articles", etc.)
+    if (trimmed.length <= 70 && BIB_PRIMARY_SUBHEADING_RE.test(trimmed)) {
       currentDeclaredType = 'primary';
       sawPrimaryHeading = true;
       continue;
     }
-    if (trimmed.length <= 70 && /^review\s+(?:articles|sources|papers|literature)\s*:?$/i.test(trimmed)) {
+    if (trimmed.length <= 70 && BIB_REVIEW_SUBHEADING_RE.test(trimmed)) {
       currentDeclaredType = 'review';
       sawReviewHeading = true;
       continue;
@@ -1016,8 +1153,20 @@ export function lintReferenceList(bibliographyParagraphs) {
     references.push(parsed);
   }
 
+  // Journal abbreviation consistency check:
+  // Waive unabbreviated multi-word journal titles (0 pts) if the student is consistent (all full names OR all abbreviated).
+  // Flag only when abbreviated and unabbreviated multi-word journals are mixed in the same bibliography.
+  const hasAbbrevMulti = references.some((r) => r.journalAbbrevStatus === 'abbreviated');
+  const hasFullMulti = references.some((r) => r.journalAbbrevStatus === 'unabbreviated');
+  if (hasAbbrevMulti && hasFullMulti) {
+    for (const ref of references) {
+      if (ref.journalUnabbreviatedMsg) {
+        ref.errors.push(ref.journalUnabbreviatedMsg);
+      }
+    }
+  }
+
   // Flag duplicate DOIs across bibliography entries (strong indicator of a duplicate or misattributed entry).
-  // Both entries are marked: without looking the DOI up we cannot tell which of the two is the wrong one.
   const doiOwners = new Map();
   const duplicateReferences = [];
   const refTag = (r) => `${r.firstAuthorLast || 'Entry ' + (r.index + 1)} (${r.year || 'n.d.'})`;
@@ -1030,7 +1179,6 @@ export function lintReferenceList(bibliographyParagraphs) {
     const normDoi = ref.doi.toLowerCase();
     if (doiOwners.has(normDoi)) {
       const firstRef = doiOwners.get(normDoi);
-      // The later entry is not counted again as a source; the note goes on both
       ref.isDuplicateDoi = true;
       ref.duplicateOfRefId = firstRef.id;
       ref.duplicateOfLabel = refTag(firstRef);
@@ -1048,7 +1196,7 @@ export function lintReferenceList(bibliographyParagraphs) {
         refLabel: `${refTag(firstRef)} / ${refTag(ref)}`,
         message: `"${refTag(firstRef)}" and "${refTag(ref)}" share the same DOI (${ref.doi}) — one of them is duplicated or misattributed.`,
         suggestedCorrection:
-          "Open the DOI, keep the entry whose authors, year, and volume match it, and fix or remove the other.",
+          'Open the DOI, keep the entry whose authors, year, and volume match it, and fix or remove the other.',
       });
     } else {
       doiOwners.set(normDoi, ref);
@@ -1103,29 +1251,53 @@ export function lintReferenceList(bibliographyParagraphs) {
     highlightTypesUnresolved = references.every((r) => r.declaredType === 'unspecified');
   }
 
-  // Check Primary vs. Review article distinction
+  // Check Primary vs. Review article distinction (waived to 0 pts comment-only tip under locked BIOS 200 standard)
   const hasExplicitTypeDistinction =
     (sawPrimaryHeading && sawReviewHeading) ||
-    references.some((r) => r.declaredType === 'primary') && references.some((r) => r.declaredType === 'review') ||
+    (references.some((r) => r.declaredType === 'primary') && references.some((r) => r.declaredType === 'review')) ||
     highlightColorsSeen.size >= 2;
 
   if (references.length > 0 && !hasExplicitTypeDistinction) {
     listErrors.push({
       type: 'reference_list',
       rule: 'article_type_distinction',
-      severity: 'moderate',
-      message: 'Bibliography does not clearly distinguish Primary Research Articles from Review Articles (expected separate headings, inline labels, or consistent highlighting).',
+      severity: 'tip',
+      waived: true,
+      message: 'Tip (0 pts): Consider distinguishing Primary Research Articles from Review Articles using headings, labels, or highlight colors.',
     });
   }
 
-  // Check alphabetization (within each declared group if grouped by headings, otherwise globally)
+  // Bibliography 6c: Hanging indents (tracked separately from 6b formatting so it maps cleanly to 6c)
+  const missingHangingRefs = references.filter((r) => r.hasHangingIndent === false);
+  for (const ref of missingHangingRefs) {
+    listErrors.push({
+      type: 'reference_list',
+      rule: 'hanging_indent',
+      severity: 'moderate',
+      refId: ref.id,
+      paragraphIndex: ref.paragraphIndex,
+      refLabel: refTag(ref),
+      message: 'Missing hanging indent on reference entry (wrapped lines should be indented under the first line).',
+      suggestedCorrection: 'Apply a 0.5-inch hanging indent to every bibliography entry.',
+    });
+  }
+
+  // Bibliography 6c: Alphabetization (within each declared group if grouped by headings, otherwise globally)
   const checkAlphabeticalGroup = (groupRefs, groupLabel) => {
     for (let i = 1; i < groupRefs.length; i += 1) {
       const prev = groupRefs[i - 1];
       const curr = groupRefs[i];
       if (prev.firstAuthorNorm && curr.firstAuthorNorm && curr.firstAuthorNorm.localeCompare(prev.firstAuthorNorm) < 0) {
-        // Recorded once, on the out-of-place entry (it is reported with the entry's other errors)
-        curr.errors.push(`Not alphabetized${groupLabel ? ` (${groupLabel})` : ''}: "${curr.firstAuthorLast}" appears after "${prev.firstAuthorLast}".`);
+        const msg = `Not alphabetized${groupLabel ? ` (${groupLabel})` : ''}: "${curr.firstAuthorLast}" appears after "${prev.firstAuthorLast}".`;
+        listErrors.push({
+          type: 'reference_list',
+          rule: 'alphabetization',
+          severity: 'moderate',
+          refId: curr.id,
+          paragraphIndex: curr.paragraphIndex,
+          refLabel: refTag(curr),
+          message: msg,
+        });
       }
     }
   };
@@ -1137,7 +1309,7 @@ export function lintReferenceList(bibliographyParagraphs) {
     checkAlphabeticalGroup(references, '');
   }
 
-  // Aggregate per-reference errors
+  // Aggregate per-reference 6b formatting errors
   const allRefErrors = [];
   for (const ref of references) {
     for (const msg of ref.errors) {
@@ -1160,6 +1332,8 @@ export function lintReferenceList(bibliographyParagraphs) {
     usedSeparateHeadings: sawPrimaryHeading || sawReviewHeading,
     usedHighlightDistinction: highlightColorsSeen.size >= 2,
     highlightTypesUnresolved,
+    hasMissingHangingIndents: missingHangingRefs.length > 0,
+    hasAlphabetizationErrors: listErrors.some((e) => e.rule === 'alphabetization'),
     listErrors,
     allRefErrors: [...listErrors, ...allRefErrors],
   };
@@ -1167,8 +1341,9 @@ export function lintReferenceList(bibliographyParagraphs) {
 
 /**
  * Biological Naming Checker (Biola Pechenik QuickGuide p. 3):
- * 1. Flag unnecessarily capitalized common names mid-sentence (excluding proper nouns like "California sea lion").
- * 2. When .docx XML italic run data is present, flag un-italicized Latin binomials (Genus species / G. species).
+ * 1. Flag capitalized species epithets ("Vibrio Harveyi", "Escherichia Coli") -> binomial nomenclature error (-0.5).
+ * 2. Flag unnecessarily capitalized common names mid-sentence (excluding proper nouns like "California sea lion").
+ * 3. When .docx XML italic run data is present, flag un-italicized Latin binomials (Genus species / G. species).
  */
 export function checkBiologicalNaming(manuscriptParagraphs, paragraphSections) {
   const errors = [];
@@ -1177,7 +1352,21 @@ export function checkBiologicalNaming(manuscriptParagraphs, paragraphSections) {
     const section = paragraphSections[para.index] || 'body';
     if (section === 'header') continue;
 
-    // 1. Mid-sentence capitalized common names
+    // 1. Capitalized species epithets (e.g., "Vibrio Harveyi", "Escherichia Coli")
+    for (const ep of findCapitalizedSpeciesEpithets(para.text)) {
+      errors.push({
+        type: 'bio_naming',
+        rule: 'capitalized_species_epithet',
+        severity: 'moderate',
+        paragraphIndex: para.index,
+        section,
+        term: ep.term,
+        correction: ep.correction,
+        message: `Species epithet in "${ep.term}" should be lowercase ("${ep.correction}").`,
+      });
+    }
+
+    // 2. Mid-sentence capitalized common names
     for (const species of COMMON_SPECIES_NAMES) {
       const words = species.split(' ');
       const capPattern = words.map((w) => w[0].toUpperCase() + w.slice(1)).join('\\s+');
@@ -1186,7 +1375,6 @@ export function checkBiologicalNaming(manuscriptParagraphs, paragraphSections) {
       while ((match = re.exec(para.text)) !== null) {
         const prefix = match[1] ? match[1].toLowerCase() : '';
         if (prefix && PROPER_NOUN_COMMON_PREFIXES.has(prefix)) continue;
-        // Skip if inside a heading-like short line
         if (para.text.length < 75 && !para.text.endsWith('.')) continue;
 
         errors.push({
@@ -1201,7 +1389,7 @@ export function checkBiologicalNaming(manuscriptParagraphs, paragraphSections) {
       }
     }
 
-    // 2. Un-italicized Latin binomials (when italicSpans from .docx XML or sample metadata is available)
+    // 3. Un-italicized Latin binomials (when italicSpans from .docx XML or sample metadata is available)
     if (Array.isArray(para.italicSpans)) {
       const italicizedText = para.italicSpans.map((s) => s.text.toLowerCase()).join(' | ');
       const binomialRegex = /\b([A-Z][a-z]{2,18}|[A-Z]\.)\s+([a-z]{3,20})\b/g;
@@ -1213,9 +1401,8 @@ export function checkBiologicalNaming(manuscriptParagraphs, paragraphSections) {
         const epithet = bMatch[2];
         const fullBinomial = `${genus} ${epithet}`;
 
-        // Only check verified genera or abbreviated genus matching a known genus initial when epithet looks biological
         const isKnownFullGenus = KNOWN_LATIN_GENERA.has(genus);
-        const isAbbrevBinomial = /^[A-Z]\.$/.test(genus) && /^(?:coli|musculus|sapiens|melanogaster|elegans|cerevisiae|rubra|reticulata|leonina|rhamnosus|longum|muciniphila|butyricum|hominis|aeruginosa|aureus|pylori|subtilis|thaliana)$/i.test(epithet);
+        const isAbbrevBinomial = /^[A-Z]\.$/.test(genus) && /^(?:coli|harveyi|musculus|sapiens|melanogaster|elegans|cerevisiae|rubra|reticulata|leonina|rhamnosus|longum|muciniphila|butyricum|hominis|aeruginosa|aureus|pylori|subtilis|thaliana)$/i.test(epithet);
 
         if (!isKnownFullGenus && !isAbbrevBinomial) continue;
         if (seenInPara.has(fullBinomial.toLowerCase())) continue;
@@ -1241,9 +1428,12 @@ export function checkBiologicalNaming(manuscriptParagraphs, paragraphSections) {
 }
 
 /**
- * Bidirectional Citation Cross-Check:
- * - Unused References (in bibliography, never cited in text -> point deduction)
- * - Orphan In-Text Citations (cited in text, missing from bibliography -> point deduction)
+ * Bidirectional Citation Cross-Check with anti-double-penalty pair tracking:
+ * - Exact matches increment refUsageCounts
+ * - Same-author year mismatches -> yearMismatchPairs (NEVER double-counted as unused ref, orphan, or missing source!)
+ * - Fuzzy surname typos (edit distance <= 2) -> authorTypoPairs (charged once under misspelled author surname!)
+ * - Remaining unmatched references -> trulyUnusedReferences
+ * - Remaining unmatched citations -> trulyOrphanCitations
  */
 export function crossCheckCitations(citations, references) {
   const refUsageCounts = {};
@@ -1263,10 +1453,8 @@ export function crossCheckCitations(citations, references) {
         cit.firstAuthorNorm.startsWith(ref.firstAuthorNorm);
       if (!authorMatch) return false;
 
-      // Year match (allow exact match)
       if (cit.year && ref.year && cit.year !== ref.year) return false;
 
-      // If 2-author in-text citation, verify second author matches if present in reference
       if (cit.secondAuthorNorm && ref.secondAuthorNorm) {
         if (
           ref.secondAuthorNorm !== cit.secondAuthorNorm &&
@@ -1291,11 +1479,64 @@ export function crossCheckCitations(citations, references) {
 
   const unusedReferences = references.filter((ref) => (refUsageCounts[ref.id] || 0) === 0);
 
+  // Identify year-mismatch pairs and fuzzy surname-typo pairs so downstream scoring never double-penalizes
+  const yearMismatchPairs = [];
+  const authorTypoPairs = [];
+  const pairedCiteIds = new Set();
+  const pairedRefIds = new Set();
+
+  for (const cit of orphanCitations) {
+    if (!cit.firstAuthorNorm) continue;
+    // 1. Same author surname, different year (check against any reference, preferring unused ones)
+    const yearMatchRef =
+      unusedReferences.find((r) => r.firstAuthorNorm === cit.firstAuthorNorm && cit.year && r.year && cit.year !== r.year) ||
+      references.find((r) => r.firstAuthorNorm === cit.firstAuthorNorm && cit.year && r.year && cit.year !== r.year);
+    if (yearMatchRef) {
+      yearMismatchPairs.push({ citation: cit, reference: yearMatchRef });
+      pairedCiteIds.add(cit.id);
+      pairedRefIds.add(yearMatchRef.id);
+      continue;
+    }
+
+    // 2. Fuzzy surname match (1–2 edits away, same year or missing year)
+    if (cit.firstAuthorNorm.length >= 4) {
+      const typoRef =
+        unusedReferences.find(
+          (r) =>
+            r.firstAuthorNorm &&
+            r.firstAuthorNorm.length >= 4 &&
+            r.firstAuthorNorm !== cit.firstAuthorNorm &&
+            (!cit.year || !r.year || cit.year === r.year) &&
+            editDistanceLinter(cit.firstAuthorNorm, r.firstAuthorNorm) <= 2,
+        ) ||
+        references.find(
+          (r) =>
+            r.firstAuthorNorm &&
+            r.firstAuthorNorm.length >= 4 &&
+            r.firstAuthorNorm !== cit.firstAuthorNorm &&
+            (!cit.year || !r.year || cit.year === r.year) &&
+            editDistanceLinter(cit.firstAuthorNorm, r.firstAuthorNorm) <= 2,
+        );
+      if (typoRef) {
+        authorTypoPairs.push({ citation: cit, reference: typoRef });
+        pairedCiteIds.add(cit.id);
+        pairedRefIds.add(typoRef.id);
+      }
+    }
+  }
+
+  const trulyUnusedReferences = unusedReferences.filter((r) => !pairedRefIds.has(r.id));
+  const trulyOrphanCitations = orphanCitations.filter((c) => !pairedCiteIds.has(c.id));
+
   return {
     matchedPairs,
     refUsageCounts,
     unusedReferences,
     orphanCitations,
+    yearMismatchPairs,
+    authorTypoPairs,
+    trulyUnusedReferences,
+    trulyOrphanCitations,
   };
 }
 
@@ -1341,8 +1582,13 @@ export function runLayer2Analysis(layer1Result) {
     referenceListErrors: refList.allRefErrors,
     hasExplicitTypeDistinction: refList.hasExplicitTypeDistinction,
     highlightTypesUnresolved: refList.highlightTypesUnresolved,
+    hasMissingHangingIndents: refList.hasMissingHangingIndents,
+    hasAlphabetizationErrors: refList.hasAlphabetizationErrors,
     bioNamingErrors,
     crossCheck,
-    totalPechenikErrors: inText.errors.length + refList.allRefErrors.length + bioNamingErrors.length,
+    totalPechenikErrors:
+      inText.errors.length +
+      refList.allRefErrors.filter((e) => !e.waived).length +
+      bioNamingErrors.length,
   };
 }

@@ -2,7 +2,7 @@ export const DEFAULT_CONFIG = {
   minWords: 2000,
   minSources: 10,
   recencyYears: 10,
-  minPrimary: 4, // Toggleable: 4 (Grading Guidelines) or 5 (Master Rubric Sec. 6)
+  minPrimary: 5, // Toggleable: 5 (Master Rubric Sec. 6, default) or 4 (Grading Guidelines)
   minReviews: 2,
   geminiApiKey: '',
   geminiModel: 'gemini-helium',
@@ -149,7 +149,7 @@ export const BIOS200_RUBRIC = [
         tiers: {
           exceptional: '3 pts — Follows three-paragraph flow (Broad → Specific → Roadmap), each paragraph fulfilling one clear job.',
           proficient: '2.5 pts — Follows overall inverted-pyramid flow with minor transition drift.',
-          developing: '1.5 pts — Blends paragraph functions (e.g., thesis in Para 1 or broad background in Para 3).',
+          developing: '1.5 pts — Blends paragraph functions (e.g., thesis in Paragraph 1 or broad background in Paragraph 3).',
           unsatisfactory: '0 pts — Does not follow a structured inverted-pyramid progression.',
         },
       },

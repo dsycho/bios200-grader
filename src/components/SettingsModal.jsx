@@ -12,7 +12,7 @@ export default function SettingsModal({ config, onSave, onClose }) {
       minWords: Math.max(200, Number(draft.minWords) || 2000),
       minSources: Math.max(1, Number(draft.minSources) || 10),
       recencyYears: Math.max(1, Number(draft.recencyYears) || 10),
-      minPrimary: Number(draft.minPrimary) === 5 ? 5 : 4,
+      minPrimary: Number(draft.minPrimary) === 4 ? 4 : 5,
       minReviews: Math.max(0, Number(draft.minReviews) || 2),
       geminiApiKey: (draft.geminiApiKey || '').trim(),
       geminiModel: draft.geminiModel || 'gemini-helium',

@@ -56,9 +56,12 @@ export function buildComplianceRows(student, config) {
   const eligiblePrimary = sc.primary ?? 0;
   const reviewCount = sc.review ?? 0;
   const within10 = sc.withinTenYears ?? 0;
-  const allCited = layer2.crossCheck.unusedReferences.length === 0 && totalRefs > 0;
-  const allInBib = layer2.crossCheck.orphanCitations.length === 0;
-  const consistencyIssues = (writingConsistency?.totalIssues || 0) + layer2.bioNamingErrors.length;
+  const trulyUnusedCount = (layer2.crossCheck.trulyUnusedReferences ?? layer2.crossCheck.unusedReferences).length;
+  const trulyOrphanCount = (layer2.crossCheck.trulyOrphanCitations ?? layer2.crossCheck.orphanCitations).length;
+  const allCited = trulyUnusedCount === 0 && totalRefs > 0;
+  const allInBib = trulyOrphanCount === 0;
+  const deductedBioCount = layer2.bioNamingErrors.filter((e) => e.rule !== 'capitalized_common_name').length;
+  const consistencyIssues = (writingConsistency?.totalIssues || 0) + deductedBioCount;
 
   return [
     {
@@ -93,23 +96,23 @@ export function buildComplianceRows(student, config) {
     },
     {
       requirement: `Sources within the past ${config.recencyYears} years`,
-      result: `${within10} of ${totalRefs}`,
+      result: `${within10} of ${totalRefs}${sc.borderlineOutOfDate ? ` (+${sc.borderlineOutOfDate} borderline, 0 pts)` : ''}`,
       status: sc.outOfDate > 0 ? `${sc.outOfDate} out of date` : 'Pass',
     },
     {
       requirement: 'All references cited in-text',
-      result: allCited ? 'Yes' : `${layer2.crossCheck.unusedReferences.length} unused`,
+      result: allCited ? 'Yes' : `${trulyUnusedCount} unused`,
       status: allCited ? 'Pass' : 'Fail',
     },
     {
       requirement: 'All in-text citations listed in bibliography',
-      result: allInBib ? 'Yes' : `${layer2.crossCheck.orphanCitations.length} missing`,
+      result: allInBib ? 'Yes' : `${trulyOrphanCount} missing`,
       status: allInBib ? 'Pass' : 'Fail',
     },
     {
       requirement: 'Research and review articles distinguished',
-      result: layer2.hasExplicitTypeDistinction ? 'Yes' : 'Not distinguished',
-      status: layer2.hasExplicitTypeDistinction ? 'Pass' : 'Fail',
+      result: layer2.hasExplicitTypeDistinction ? 'Yes' : 'Not distinguished (0 pts tip)',
+      status: layer2.hasExplicitTypeDistinction ? 'Pass' : 'Tip (waived)',
     },
     {
       requirement: 'All required sections present',

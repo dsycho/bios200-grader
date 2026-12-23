@@ -224,8 +224,8 @@ export function scanDirectQuotations(manuscriptParagraphs, paragraphSections) {
   const scientificQuotes = [];
   const permittedBiblicalQuotes = [];
 
-  // Match straight or curly double-quoted spans
-  const quoteRegex = /["“]([^"”\n]{8,500})["”]/g;
+  // Match straight or curly double-quoted spans (up to 1500 chars to capture extended block quotes)
+  const quoteRegex = /["“]([^"”\n]{8,1500})["”]/g;
 
   for (const para of manuscriptParagraphs) {
     const section = paragraphSections[para.index] || 'body';

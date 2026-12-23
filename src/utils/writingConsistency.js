@@ -183,6 +183,132 @@ export function checkEtAlItalicConsistency(manuscriptParagraphs, paragraphSectio
   };
 }
 
+// Compound-prefix biological/medical terms where one word contributes 2 letters to an acronym (e.g., polycystic -> PC)
+const KNOWN_SPELLED_TERMS_FOR_ACRONYMS = {
+  PCOS: /\bpolycystic\s+ovar(?:ian|y)\s+syndrome\b/i,
+  PPD: /\bpost[\s-]?partum\s+depression\b/i,
+  PTSD: /\bpost[\s-]?traumatic\s+stress\s+disorder\b/i,
+  GERD: /\bgastro[\s-]?esophageal\s+reflux\s+disease\b/i,
+  COPD: /\bchronic\s+obstructive\s+pulmonary\s+disease\b/i,
+  ADHD: /\battention[\s-]?deficit[\s/]+hyperactivity\s+disorder\b/i,
+  NSAID: /\bnon[\s-]?steroidal\s+anti[\s-]?inflammatory\s+drugs?\b/i,
+  BDNF: /\bbrain[\s-]?derived\s+neurotrophic\s+factor\b/i,
+  SCFA: /\bshort[\s-]?chain\s+fatty\s+acids?\b/i,
+  HPA: /\bhypothalamic[\s-]+pituitary[\s-]+adrenal\b/i,
+  EPDS: /\bedinburgh\s+post[\s-]?natal\s+depression\s+scale\b/i,
+  MDD: /\bmajor\s+depressive\s+disorder\b/i,
+  GAD: /\bgeneralized\s+anxiety\s+disorder\b/i,
+  ASD: /\bautism\s+spectrum\s+disorder\b/i,
+  IBS: /\birritable\s+bowel\s+syndrome\b/i,
+  IBD: /\binflammatory\s+bowel\s+disease\b/i,
+  BBB: /\bblood[\s-]+brain\s+barrier\b/i,
+  LPS: /\blipo[\s-]?polysaccharides?\b/i,
+  GDM: /\bgestational\s+diabetes\s+mellitus\b/i,
+  T2D: /\btype\s*2\s+diabetes\b/i,
+  CVD: /\bcardio[\s-]?vascular\s+disease\b/i,
+  SSRIs: /\bselective\s+serotonin\s+reuptake\s+inhibitors?\b/i,
+  SSRI: /\bselective\s+serotonin\s+reuptake\s+inhibitors?\b/i,
+};
+
+const MINOR_INITIALISM_WORDS = new Set(['of', 'the', 'and', 'in', 'for', 'to', 'a', 'an', 'with', 'on', 'by']);
+
+/**
+ * Checks whether `textBefore` contains a spelled-out multi-word phrase matching `code`
+ * (e.g., "polycystic ovarian syndrome" -> "PCOS", or "short-chain fatty acids" -> "SCFA")
+ * that was written WITHOUT "(CODE)".
+ */
+function findEarlierSpelledTerm(textBefore, code) {
+  if (!textBefore || !code) return null;
+  const base = code.replace(/s$/, '');
+  const knownRe = KNOWN_SPELLED_TERMS_FOR_ACRONYMS[code] || KNOWN_SPELLED_TERMS_FOR_ACRONYMS[base];
+  if (knownRe) {
+    const km = textBefore.match(knownRe);
+    if (km) return km[0];
+  }
+
+  // General initialism matcher for 3–6 letter acronyms (splitting hyphenated terms too)
+  if (!/^[A-Z]{3,6}$/.test(base)) return null;
+  const tokens = [];
+  const tokRe = /[A-Za-z]+(?:-[A-Za-z]+)*/g;
+  let tm;
+  while ((tm = tokRe.exec(textBefore)) !== null) {
+    const raw = tm[0];
+    const parts = raw.split('-').filter(Boolean);
+    for (const part of parts) {
+      tokens.push({ word: part, start: tm.index, end: tm.index + raw.length });
+    }
+  }
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (tokens[i].word[0].toUpperCase() !== base[0]) continue;
+    let letterIdx = 0;
+    let endTok = i;
+    for (let j = i; j < Math.min(tokens.length, i + base.length + 3) && letterIdx < base.length; j += 1) {
+      const w = tokens[j].word;
+      const lower = w.toLowerCase();
+      if (w[0].toUpperCase() === base[letterIdx]) {
+        letterIdx += 1;
+        endTok = j;
+      } else if (MINOR_INITIALISM_WORDS.has(lower)) {
+        continue;
+      } else {
+        break;
+      }
+    }
+    if (letterIdx === base.length && endTok > i) {
+      const phrase = textBefore.slice(tokens[i].start, tokens[endTok].end).trim();
+      // Reject all-caps matches or overly long spans
+      if (phrase !== phrase.toUpperCase() && phrase.length <= 80 && !/[.;:!?]/.test(phrase)) {
+        return phrase;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Deterministic scanner for non-scientific overstatement ("prove" / "proved" / "proven")
+ * across all prose sections, excluding headers, bibliographies, and permitted Scripture quotes.
+ */
+export function scanProveLanguage(manuscriptParagraphs, paragraphSections, permittedBiblicalQuotes = []) {
+  const findings = [];
+  const quotesByPara = new Map();
+  for (const q of permittedBiblicalQuotes || []) {
+    if (!quotesByPara.has(q.paragraphIndex)) quotesByPara.set(q.paragraphIndex, []);
+    quotesByPara.get(q.paragraphIndex).push(q);
+  }
+
+  const proveRe = /\b(prove|proved|proven|proves)\b/gi;
+  for (const para of manuscriptParagraphs || []) {
+    const sec = paragraphSections?.[para.index] || 'body';
+    if (sec === 'header' || sec === 'bibliography') continue;
+    const loc = `${sectionLabel(sec)} (Paragraph ${para.index + 1})`;
+    const bibSpans = quotesByPara.get(para.index) || [];
+
+    proveRe.lastIndex = 0;
+    let m;
+    while ((m = proveRe.exec(para.text)) !== null) {
+      const idx = m.index;
+      // Exclude occurrences inside permitted Biblical quotations
+      const insideScripture = bibSpans.some((sp) => idx >= sp.startOffset && idx < sp.endOffset);
+      if (insideScripture) continue;
+
+      const sStart = Math.max(0, idx - 35);
+      const sEnd = Math.min(para.text.length, idx + m[0].length + 35);
+      const snippet = `${sStart > 0 ? '…' : ''}${para.text.slice(sStart, sEnd).trim()}${sEnd < para.text.length ? '…' : ''}`;
+      findings.push({
+        paragraphIndex: para.index,
+        section: sec,
+        location: loc,
+        word: m[1],
+        snippet,
+      });
+    }
+  }
+
+  return findings;
+}
+
 export function runWritingConsistencyAnalysis(layer1, layer2) {
   const { split, sectionCheck } = layer1;
   const paras = split.manuscriptParagraphs.filter((p) => sectionCheck.paragraphSections[p.index] !== 'header');
@@ -190,117 +316,135 @@ export function runWritingConsistencyAnalysis(layer1, layer2) {
   const spellingErrors = [];
   const acronymErrors = [];
   const consistencyErrors = [];
+  const styleTips = [];
 
   // ---------------------------------------------------------------------------
   // 1. SPELLING & TYPOGRAPHICAL ERRORS
+  // Locked BIOS 200 standard:
+  // - Prose spelling/typos are WAIVED (0 pts, comment-only tips).
+  // - Misspelled author surnames (-0.5) are KEPT as deductions.
   // ---------------------------------------------------------------------------
   for (const para of paras) {
-    const loc = `${sectionLabel(sectionCheck.paragraphSections[para.index])} (¶${para.index + 1})`;
+    const loc = `${sectionLabel(sectionCheck.paragraphSections[para.index])} (Paragraph ${para.index + 1})`;
 
-    // a) Known misspellings / typos
+    // a) Known misspellings / typos -> 0-pt comment-only tip
     for (const rule of COMMON_TYPOS) {
       rule.wrong.lastIndex = 0;
       let m;
       while ((m = rule.wrong.exec(para.text)) !== null) {
-        spellingErrors.push({
+        const tip = {
           categoryId: 'spelling_typos',
           location: loc,
           original: m[0],
-          explanation: `${rule.note}: "${m[0]}" is misspelled.`,
+          explanation: `Tip (0 pts): ${rule.note}: "${m[0]}" → "${rule.right}".`,
           correction: rule.right,
-          deduction: 0.25,
-        });
+          deduction: 0,
+          isTip: true,
+        };
+        spellingErrors.push(tip);
+        styleTips.push(tip);
       }
     }
 
-    // b) Accidentally duplicated consecutive words (e.g., "the the", "in in")
+    // b) Accidentally duplicated consecutive words -> 0-pt comment-only tip
     const dupWordRe = /\b(the|a|an|in|of|to|and|or|is|are|was|were|that|for|with|on|at|by|as|be|from|this|these|have|has)\s+\1\b/gi;
     let dm;
     while ((dm = dupWordRe.exec(para.text)) !== null) {
-      spellingErrors.push({
+      const tip = {
         categoryId: 'spelling_typos',
         location: loc,
         original: dm[0],
-        explanation: `Accidentally duplicated word ("${dm[0]}").`,
+        explanation: `Tip (0 pts): Duplicated word ("${dm[0]}").`,
         correction: dm[1],
-        deduction: 0.25,
-      });
+        deduction: 0,
+        isTip: true,
+      };
+      spellingErrors.push(tip);
+      styleTips.push(tip);
     }
 
-    // c) Missing space after sentence period or comma before word (excluding decimals, initials, URLs, abbreviations)
+    // c) Missing space after sentence period -> 0-pt comment-only tip
     const missingSpaceRe = /([a-z]{3,})\.([A-Z][a-z]{2,})/g;
     let sm;
     while ((sm = missingSpaceRe.exec(para.text)) !== null) {
-      spellingErrors.push({
+      const tip = {
         categoryId: 'spelling_typos',
         location: loc,
         original: sm[0],
-        explanation: `Missing space after period in "${sm[0]}".`,
+        explanation: `Tip (0 pts): Missing space after period in "${sm[0]}".`,
         correction: `${sm[1]}. ${sm[2]}`,
-        deduction: 0.25,
-      });
-    }
-
-    // d) Period placed BEFORE parenthetical citation AND another period after (e.g., "emotions. (Singh et al., 2023).")
-    const doublePeriodCitRe = /\.\s+(\([A-Z][A-Za-z'’-]+[^()]{2,80}(?:19|20)\d{2}[a-z]?\))\./g;
-    let dpm;
-    while ((dpm = doublePeriodCitRe.exec(para.text)) !== null) {
-      spellingErrors.push({
-        categoryId: 'spelling_typos',
-        location: loc,
-        original: dpm[0].trim(),
-        explanation: `Stray period before parenthetical citation ("${dpm[0].trim()}") — the sentence period should appear only once after the closing parenthesis.`,
-        correction: ` ${dpm[1]}.`,
-        deduction: 0.25,
-      });
+        deduction: 0,
+        isTip: true,
+      };
+      spellingErrors.push(tip);
+      styleTips.push(tip);
     }
   }
 
-  // e) Misspelled author names in orphan citations that are 1–2 edits away from a bibliography author
-  for (const orphan of layer2.crossCheck.orphanCitations) {
-    if (!orphan.firstAuthorNorm || orphan.firstAuthorNorm.length < 4) continue;
-    for (const ref of layer2.references) {
-      if (!ref.firstAuthorNorm) continue;
-      if (orphan.firstAuthorNorm === ref.firstAuthorNorm) continue;
-      const dist = levenshtein(orphan.firstAuthorNorm, ref.firstAuthorNorm);
-      if (dist > 0 && dist <= 2 && (!orphan.year || !ref.year || orphan.year === ref.year)) {
-        spellingErrors.push({
-          categoryId: 'spelling_typos',
-          location: `${sectionLabel(orphan.section)} (¶${orphan.paragraphIndex + 1})`,
-          original: orphan.fullParen,
-          explanation: `Likely misspelled author surname "${orphan.firstAuthor}" (bibliography lists "${ref.firstAuthorLast}").`,
-          correction: orphan.fullParen.replace(orphan.firstAuthor, ref.firstAuthorLast),
-          deduction: 0.5,
-        });
-        break;
+  // d) Misspelled author surnames (-0.5, KEPT as clear deduction; deduplicated per unique misspelled author)
+  const seenAuthorTypos = new Set();
+  const typoPairs = layer2.crossCheck.authorTypoPairs || [];
+  if (typoPairs.length > 0) {
+    for (const { citation: orphan, reference: ref } of typoPairs) {
+      const key = `${orphan.firstAuthorNorm}|${ref.id}`;
+      if (seenAuthorTypos.has(key)) continue;
+      seenAuthorTypos.add(key);
+      spellingErrors.push({
+        categoryId: 'spelling_typos',
+        location: `${sectionLabel(orphan.section)} (Paragraph ${orphan.paragraphIndex + 1})`,
+        original: orphan.fullParen,
+        explanation: `Misspelled author surname "${orphan.firstAuthor}" (bibliography lists "${ref.firstAuthorLast}").`,
+        correction: orphan.fullParen.replace(orphan.firstAuthor, ref.firstAuthorLast),
+        deduction: 0.5,
+        isAuthorTypo: true,
+      });
+    }
+  } else {
+    for (const orphan of layer2.crossCheck.orphanCitations) {
+      if (!orphan.firstAuthorNorm || orphan.firstAuthorNorm.length < 4) continue;
+      for (const ref of layer2.references) {
+        if (!ref.firstAuthorNorm || orphan.firstAuthorNorm === ref.firstAuthorNorm) continue;
+        const dist = levenshtein(orphan.firstAuthorNorm, ref.firstAuthorNorm);
+        if (dist > 0 && dist <= 2 && (!orphan.year || !ref.year || orphan.year === ref.year)) {
+          const key = `${orphan.firstAuthorNorm}|${ref.id}`;
+          if (seenAuthorTypos.has(key)) break;
+          seenAuthorTypos.add(key);
+          spellingErrors.push({
+            categoryId: 'spelling_typos',
+            location: `${sectionLabel(orphan.section)} (Paragraph ${orphan.paragraphIndex + 1})`,
+            original: orphan.fullParen,
+            explanation: `Misspelled author surname "${orphan.firstAuthor}" (bibliography lists "${ref.firstAuthorLast}").`,
+            correction: orphan.fullParen.replace(orphan.firstAuthor, ref.firstAuthorLast),
+            deduction: 0.5,
+            isAuthorTypo: true,
+          });
+          break;
+        }
       }
     }
   }
 
   // ---------------------------------------------------------------------------
-  // 2. ACRONYM & ABBREVIATION INCONSISTENCIES
+  // 2. ACRONYM & ABBREVIATION INCONSISTENCIES (-0.5 per distinct acronym error)
+  // - Removed -0.25 "defined-but-unused" penalty.
+  // - Detects full term written earlier without "(ACRONYM)" followed by bare acronym later.
   // ---------------------------------------------------------------------------
   const fullTextMain = paras.map((p) => p.text).join('\n\n');
-  // Keyed by the singular base form so "(SCFAs)" and later "SCFA" count as one acronym.
-  const definedAcronyms = new Map(); // base acr -> [{ term, form, location, section, paraIdx }]
+  const definedAcronyms = new Map(); // base acr -> [{ term, form, defEnd, location, section, paraIdx }]
   const acronymBase = (acr) => acr.replace(/s$/, '');
   const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-  // Match definitions: "postpartum depression (PPD)", "short-chain fatty acids (SCFAs)", "Hypothalamic-Pituitary-Adrenal (HPA)"
-  // Also match comma-appositive definitions like "brain-derived neurotrophic factor, BDNF,"
   const defParenRe = /([A-Za-z][A-Za-z\-’']+(?:\s+[A-Za-z][A-Za-z\-’']+){1,6})\s*\(([A-Z][A-Z0-9\-]{1,7}s?)\)/g;
   const defCommaRe = /([A-Za-z][A-Za-z\-’']+(?:\s+[A-Za-z][A-Za-z\-’']+){2,5}),\s+([A-Z]{3,6}),/g;
 
   for (const para of paras) {
     const sec = sectionCheck.paragraphSections[para.index];
-    const loc = `${sectionLabel(sec)} (¶${para.index + 1})`;
+    const loc = `${sectionLabel(sec)} (Paragraph ${para.index + 1})`;
 
     const recordDef = (rawTerm, acr, defEnd) => {
-      // Trim leading stop-words like "of ", "for ", "called ", "the "
       const words = rawTerm.trim().split(/\s+/);
       const acrClean = acronymBase(acr);
       const neededWords = Math.min(words.length, Math.max(2, acrClean.length + 1));
-      // Pick trailing words whose initials align best with acronym
       let bestTerm = words.slice(-Math.min(words.length, acrClean.length)).join(' ');
       for (let len = 2; len <= neededWords; len += 1) {
         const candidate = words.slice(-len).join(' ');
@@ -311,7 +455,6 @@ export function runWritingConsistencyAnalysis(layer1, layer2) {
         }
       }
       bestTerm = bestTerm.replace(/^(?:the|a|an|of|for|in|called|with|and|or)\s+/i, '').trim();
-      // Count hyphenated parts as words: "Hypothalamic-Pituitary-Adrenal (HPA)" is a valid definition
       if (bestTerm.split(/[\s-]+/).filter(Boolean).length < 2) return;
 
       if (!definedAcronyms.has(acrClean)) definedAcronyms.set(acrClean, []);
@@ -339,22 +482,12 @@ export function runWritingConsistencyAnalysis(layer1, layer2) {
     }
   }
 
-  for (const [base, defs] of definedAcronyms.entries()) {
-    const acr = defs[0].form; // display the acronym as the student first wrote it
-    // Check repeated definitions inside main body (allow 1 in Abstract + 1 in main body per scientific convention)
-    const nonAbstractDefs = defs.filter((d) => d.section !== 'abstract');
-    if (nonAbstractDefs.length >= 2) {
-      acronymErrors.push({
-        categoryId: 'acronyms',
-        location: nonAbstractDefs.map((d) => d.location).join('; '),
-        original: `${nonAbstractDefs[0].term} (${acr}) defined ${nonAbstractDefs.length} times in body`,
-        explanation: `Acronym "${acr}" is defined repeatedly (${nonAbstractDefs.length} times after Abstract) without justification.`,
-        correction: `Define "${nonAbstractDefs[0].term} (${acr})" once at first mention in the main text, then use "${acr}" consistently.`,
-        deduction: 0.5,
-      });
-    }
+  const penalizedAcronymBases = new Set();
 
-    // Count subsequent uses of acronym vs full term AFTER first definition (including later in the same paragraph)
+  for (const [base, defs] of definedAcronyms.entries()) {
+    const acr = defs[0].form;
+    const nonAbstractDefs = defs.filter((d) => d.section !== 'abstract');
+
     const firstDef = defs[0];
     const afterTermAnchor = nonAbstractDefs[0] || firstDef;
 
@@ -363,10 +496,8 @@ export function runWritingConsistencyAnalysis(layer1, layer2) {
       for (const p of paras) {
         if (p.index < anchor.paraIdx) continue;
         if (p.index === anchor.paraIdx) {
-          // Text after the definition itself, whether written "term (ACR)" or "term, ACR,"
           chunks.push(p.text.slice(anchor.defEnd));
         } else {
-          // Ignore standalone headings when counting full-term alternation
           if (p.text.length < 110 && !p.text.endsWith('.')) continue;
           chunks.push(p.text);
         }
@@ -375,25 +506,19 @@ export function runWritingConsistencyAnalysis(layer1, layer2) {
     };
 
     const laterTextAll = getTextAfterDef(firstDef);
-    // Singular and plural uses ("SCFA" / "SCFAs") both count as uses of the defined acronym
     const acrUsesLater = (laterTextAll.match(new RegExp(`\\b${escRe(base)}s?\\b`, 'g')) || []).length;
 
     const laterTextAnchor = getTextAfterDef(afterTermAnchor);
     const termEsc = afterTermAnchor.term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const fullTermUsesLater = (laterTextAnchor.match(new RegExp(`\\b${termEsc}\\b`, 'gi')) || []).length;
 
-    if (acrUsesLater === 0 && fullTermUsesLater === 0 && paras.length > firstDef.paraIdx + 2) {
+    // Defined-but-unused penalty is REMOVED (waived to 0 pts).
+    // Deduct -0.5 if defined and then unnecessarily alternated with the spelled-out phrase.
+    if (fullTermUsesLater >= 3 && acrUsesLater >= 1) {
+      penalizedAcronymBases.add(base);
       acronymErrors.push({
         categoryId: 'acronyms',
-        location: firstDef.location,
-        original: `${firstDef.term} (${acr})`,
-        explanation: `Acronym "${acr}" is introduced at ${firstDef.location} but never used anywhere else in the paper.`,
-        correction: `Omit the unused abbreviation "(${acr})" unless "${acr}" is used multiple times later.`,
-        deduction: 0.25,
-      });
-    } else if (fullTermUsesLater >= 3 && acrUsesLater >= 1) {
-      acronymErrors.push({
-        categoryId: 'acronyms',
+        acronymBase: base,
         location: `Multiple paragraphs after ${afterTermAnchor.location}`,
         original: `Alternates between "${afterTermAnchor.term}" (${fullTermUsesLater}×) and "${acr}" (${acrUsesLater}×)`,
         explanation: `Unnecessarily alternates between the full term "${afterTermAnchor.term}" and its established abbreviation "${acr}" after definition.`,
@@ -403,28 +528,48 @@ export function runWritingConsistencyAnalysis(layer1, layer2) {
     }
   }
 
-  // Check for undefined non-universal acronyms (3–6 uppercase letters, e.g., EPDS, BDNF, HPA used before definition)
+  // Check for undefined non-universal acronyms (including full term written earlier WITHOUT "(ACRONYM)" followed by bare acronym later)
   const undefinedReported = new Set();
-  for (const para of paras) {
+  for (let pi = 0; pi < paras.length; pi += 1) {
+    const para = paras[pi];
     const sec = sectionCheck.paragraphSections[para.index];
-    const loc = `${sectionLabel(sec)} (¶${para.index + 1})`;
-    const acrRe = /\b([A-Z]{3,6})\b/g;
+    const loc = `${sectionLabel(sec)} (Paragraph ${para.index + 1})`;
+    const acrRe = /\b([A-Z]{3,6}s?)\b/g;
     let am;
     while ((am = acrRe.exec(para.text)) !== null) {
       const code = am[1];
-      if (UNIVERSAL_ACRONYMS.has(code) || undefinedReported.has(code)) continue;
-      // Ignore if this acronym is a known journal or Scripture or all-caps heading word
-      if (/^(?:THE|AND|FOR|WITH|FROM|THAT|THIS|HAVE|INTO|NOT|ARE|BUT|ALL|CAN|MAY|ONE|TWO|NEW|OUR|GOD|LORD|STUDY|THEME|PAPER|TABLE|NOTE)$/.test(code)) {
+      const base = acronymBase(code);
+      if (UNIVERSAL_ACRONYMS.has(code) || UNIVERSAL_ACRONYMS.has(base) || undefinedReported.has(base)) continue;
+      if (/^(?:THE|AND|FOR|WITH|FROM|THAT|THIS|HAVE|INTO|NOT|ARE|BUT|ALL|CAN|MAY|ONE|TWO|NEW|OUR|GOD|LORD|STUDY|THEME|PAPER|TABLE|NOTE|BODY|FAITH)$/.test(base)) {
         continue;
       }
-      const defs = definedAcronyms.get(code);
+      const defs = definedAcronyms.get(base);
       if (!defs) {
-        // Only flag if used at least twice (or clearly a clinical/bio scale like EPDS, BDNF, HPA, LPS, SCFA, CSF)
-        const totalOccurrences = (fullTextMain.match(new RegExp(`\\b${code}\\b`, 'g')) || []).length;
-        if (totalOccurrences >= 2) {
-          undefinedReported.add(code);
+        const textBefore = [
+          ...paras.slice(0, pi).map((p) => p.text),
+          para.text.slice(0, am.index),
+        ].join(' ');
+        const earlierFullTerm = findEarlierSpelledTerm(textBefore, code);
+        const totalOccurrences = (fullTextMain.match(new RegExp(`\\b${escRe(base)}s?\\b`, 'g')) || []).length;
+
+        if (earlierFullTerm) {
+          undefinedReported.add(base);
+          penalizedAcronymBases.add(base);
           acronymErrors.push({
             categoryId: 'acronyms',
+            acronymBase: base,
+            location: loc,
+            original: code,
+            explanation: `Acronym "${code}" is used without definition after "${earlierFullTerm}" was written earlier without "(${code})".`,
+            correction: `Define "${earlierFullTerm} (${code})" at first mention, then use "${code}" consistently.`,
+            deduction: 0.5,
+          });
+        } else if (totalOccurrences >= 2) {
+          undefinedReported.add(base);
+          penalizedAcronymBases.add(base);
+          acronymErrors.push({
+            categoryId: 'acronyms',
+            acronymBase: base,
             location: loc,
             original: code,
             explanation: `Acronym "${code}" is used ${totalOccurrences} times without being defined at first mention.`,
@@ -432,10 +577,12 @@ export function runWritingConsistencyAnalysis(layer1, layer2) {
             deduction: 0.5,
           });
         }
-      } else if (para.index < defs[0].paraIdx) {
-        undefinedReported.add(code);
+      } else if (para.index < defs[0].paraIdx && !penalizedAcronymBases.has(base)) {
+        undefinedReported.add(base);
+        penalizedAcronymBases.add(base);
         acronymErrors.push({
           categoryId: 'acronyms',
+          acronymBase: base,
           location: loc,
           original: code,
           explanation: `Acronym "${code}" is used at ${loc} before it is defined at ${defs[0].location}.`,
@@ -450,9 +597,14 @@ export function runWritingConsistencyAnalysis(layer1, layer2) {
   const hasTnfFull = /\btumor necrosis factor[- ]alpha\b/i.test(fullTextMain);
   const hasTnfSym = /\bTNF-?α\b/.test(fullTextMain);
   const hasTnfAscii = /\bTNF-?alpha\b/i.test(fullTextMain);
-  if ((hasTnfFull && hasTnfSym && !/tumor necrosis factor[- ]alpha\s*\(TNF-?α\)/i.test(fullTextMain)) || (hasTnfSym && hasTnfAscii)) {
+  if (
+    !penalizedAcronymBases.has('TNF') &&
+    ((hasTnfFull && hasTnfSym && !/tumor necrosis factor[- ]alpha\s*\(TNF-?α\)/i.test(fullTextMain)) || (hasTnfSym && hasTnfAscii))
+  ) {
+    penalizedAcronymBases.add('TNF');
     acronymErrors.push({
       categoryId: 'acronyms',
+      acronymBase: 'TNF',
       location: 'Across manuscript',
       original: 'Mixed forms of TNF-α / tumor necrosis factor-alpha',
       explanation: 'Inconsistent abbreviation/symbol usage for tumor necrosis factor-alpha without a clear initial definition.',
@@ -463,6 +615,10 @@ export function runWritingConsistencyAnalysis(layer1, layer2) {
 
   // ---------------------------------------------------------------------------
   // 3. INTERNAL WRITING & FORMATTING CONSISTENCY
+  // Locked BIOS 200 standard:
+  // - KEEP: alternating *et al.* italics (-1), duplicated paragraphs/sections (-1.5)
+  // - WAIVE (0 pts, comment-only tips): US/UK spelling mixing, hyphenation mixing,
+  //   straight vs curly apostrophes, ordinals (3rd vs third).
   // ---------------------------------------------------------------------------
   // a) Alternating *et al.* vs et al. (Section 3 exception!)
   const etAlItalics = checkEtAlItalicConsistency(split.manuscriptParagraphs, sectionCheck.paragraphSections);
@@ -477,68 +633,80 @@ export function runWritingConsistencyAnalysis(layer1, layer2) {
     });
   }
 
-  // b) US vs. UK spelling inconsistency within the same paper
+  // b) US vs. UK spelling inconsistency -> WAIVED (0 pts, comment-only tip)
   for (const pair of US_UK_SPELLING_PAIRS) {
     const usCount = (fullTextMain.match(new RegExp(`\\b${pair.us}\\b`, 'gi')) || []).length;
     const ukCount = (fullTextMain.match(new RegExp(`\\b${pair.uk}\\b`, 'gi')) || []).length;
     if (usCount > 0 && ukCount > 0) {
-      consistencyErrors.push({
+      const tip = {
         categoryId: 'writing_consistency',
         location: 'Across manuscript',
         original: `"${pair.us}" (${usCount}×) and "${pair.uk}" (${ukCount}×)`,
-        explanation: `Inconsistent US/UK spelling: mixes "${pair.us}" and "${pair.uk}" within the same paper.`,
+        explanation: `Tip (0 pts): US/UK spelling mixes "${pair.us}" and "${pair.uk}" within the same paper.`,
         correction: `Use American English ("${pair.us}") consistently throughout.`,
-        deduction: 0.5,
-      });
+        deduction: 0,
+        isTip: true,
+      };
+      consistencyErrors.push(tip);
+      styleTips.push(tip);
     }
   }
 
-  // c) Inconsistent hyphenation of the same scientific term
+  // c) Hyphenation mixing -> WAIVED (0 pts, comment-only tip)
   for (const pair of HYPHENATION_PAIRS) {
     const hCount = (fullTextMain.match(new RegExp(`\\b${pair.hyphen}\\b`, 'gi')) || []).length;
     const sCount = (fullTextMain.match(new RegExp(`\\b${pair.solid}\\b`, 'gi')) || []).length;
     if (hCount > 0 && sCount > 0) {
-      consistencyErrors.push({
+      const tip = {
         categoryId: 'writing_consistency',
         location: 'Across manuscript',
         original: `"${pair.hyphen}" (${hCount}×) and "${pair.solid}" (${sCount}×)`,
-        explanation: `Inconsistent hyphenation of the same scientific term ("${pair.hyphen}" vs. "${pair.solid}").`,
+        explanation: `Tip (0 pts): Hyphenation mixes "${pair.hyphen}" and "${pair.solid}".`,
         correction: `Use "${pair.hyphen}" consistently throughout the paper.`,
-        deduction: 0.5,
-      });
+        deduction: 0,
+        isTip: true,
+      };
+      consistencyErrors.push(tip);
+      styleTips.push(tip);
     }
   }
 
-  // d) Mixed straight vs curly apostrophes/quotes across paragraphs (copy-paste inconsistency)
+  // d) Straight vs curly apostrophes -> WAIVED (0 pts, comment-only tip)
   const straightApos = (fullTextMain.match(/'/g) || []).length;
   const curlyApos = (fullTextMain.match(/’/g) || []).length;
   if (straightApos >= 3 && curlyApos >= 3) {
-    consistencyErrors.push({
+    const tip = {
       categoryId: 'writing_consistency',
       location: 'Across manuscript',
       original: `${straightApos} straight (') vs. ${curlyApos} curly (’) apostrophes`,
-      explanation: 'Inconsistent typography: mixes straight and curly apostrophes across sections (often introduced by pasting text from different editors).',
+      explanation: 'Tip (0 pts): Straight and curly apostrophes are mixed across sections.',
       correction: 'Standardize all apostrophes and quotation marks consistently across the document.',
-      deduction: 0.5,
-    });
+      deduction: 0,
+      isTip: true,
+    };
+    consistencyErrors.push(tip);
+    styleTips.push(tip);
   }
 
-  // e) Ordinal / numerical inconsistency (e.g., "3rd trimester" vs "first trimester" / "third")
+  // e) Ordinals ("3rd" vs "third") -> WAIVED (0 pts, comment-only tip)
   const hasShortOrdinal = /\b(?:1st|2nd|3rd|4th)\b/.test(fullTextMain);
   const hasWordOrdinal = /\b(?:first|second|third)\s+(?:trimester|month|week|theme)\b/i.test(fullTextMain);
   if (hasShortOrdinal && hasWordOrdinal) {
     const matchOrd = fullTextMain.match(/\b(?:1st|2nd|3rd|4th)\s+\w+/i)?.[0] || '3rd';
-    consistencyErrors.push({
+    const tip = {
       categoryId: 'writing_consistency',
       location: 'Across manuscript',
       original: `"${matchOrd}" vs. spelled-out ordinals ("first/second/third")`,
-      explanation: 'Inconsistent numerical formatting: alternates between abbreviated ordinals (e.g., "3rd") and spelled-out ordinals (e.g., "first trimester").',
+      explanation: 'Tip (0 pts): Alternates between abbreviated ordinals (e.g., "3rd") and spelled-out ordinals (e.g., "first trimester").',
       correction: 'Spell out ordinals consistently in formal scientific prose (e.g., "third trimester").',
-      deduction: 0.25,
-    });
+      deduction: 0,
+      isTip: true,
+    };
+    consistencyErrors.push(tip);
+    styleTips.push(tip);
   }
 
-  // f) Near-verbatim duplicated paragraphs across sections (e.g., Discussion pasted verbatim into Conclusion)
+  // f) Near-verbatim duplicated paragraphs across sections -> KEPT at -1.5!
   const longParas = paras.filter((p) => p.text.split(/\s+/).length >= 25);
   const seenDupPairs = new Set();
   for (let i = 0; i < longParas.length; i += 1) {
@@ -550,27 +718,44 @@ export function runWritingConsistencyAnalysis(layer1, layer2) {
           seenDupPairs.add(key);
           consistencyErrors.push({
             categoryId: 'writing_consistency',
-            location: `${sectionLabel(sectionCheck.paragraphSections[longParas[i].index])} (¶${longParas[i].index + 1}) & ${sectionLabel(sectionCheck.paragraphSections[longParas[j].index])} (¶${longParas[j].index + 1})`,
+            location: `${sectionLabel(sectionCheck.paragraphSections[longParas[i].index])} (Paragraph ${longParas[i].index + 1}) & ${sectionLabel(sectionCheck.paragraphSections[longParas[j].index])} (Paragraph ${longParas[j].index + 1})`,
             original: `"${longParas[j].text.slice(0, 95)}…"`,
             explanation: `Near-verbatim duplicated paragraph (${Math.round(sim * 100)}% word overlap) repeated across two sections of the manuscript.`,
-            correction: 'Remove the duplicated block and ensure Discussion/Conclusion appears once in its designated section.',
-            deduction: 1,
+            correction: 'Remove the duplicated block and ensure each section appears once.',
+            deduction: 1.5,
           });
         }
       }
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // 4. "PROVE" / "PROVED" / "PROVEN" OVERSTATEMENT SCANNER (paper-wide cap)
+  // ---------------------------------------------------------------------------
+  const proveFindings = scanProveLanguage(
+    split.manuscriptParagraphs,
+    sectionCheck.paragraphSections,
+    layer1.quotes?.permittedBiblicalQuotes || [],
+  );
+
+  const deductedCount =
+    spellingErrors.filter((e) => (e.deduction || 0) > 0).length +
+    acronymErrors.filter((e) => (e.deduction || 0) > 0).length +
+    consistencyErrors.filter((e) => (e.deduction || 0) > 0).length +
+    (proveFindings.length > 0 ? 1 : 0);
+
   return {
     spellingErrors,
     acronymErrors,
     consistencyErrors,
+    styleTips,
+    proveFindings,
     etAlItalics,
     definedAcronyms: [...definedAcronyms.values()].map((defs) => ({
       acronym: defs[0].form,
       term: defs[0].term,
       definitionsCount: defs.length,
     })),
-    totalIssues: spellingErrors.length + acronymErrors.length + consistencyErrors.length,
+    totalIssues: deductedCount,
   };
 }

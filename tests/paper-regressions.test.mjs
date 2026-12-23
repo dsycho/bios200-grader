@@ -416,7 +416,7 @@ test('Narrative citations written with initials ("Straw E A. (2025)") are found,
 
   const b = baseline();
   const missing = b.errorsByCategory.missing_duplicate_unused_refs;
-  assert.equal(missing.reduce((s, e) => s + e.deduction, 0), 1.5, 'The missing source is deducted once, not per citation');
+  assert.equal(missing.reduce((s, e) => s + e.deduction, 0), 2, 'The missing source is deducted once (-2.0), not per citation');
   const inText = b.errorsByCategory.pechenik_intext;
   assert.equal(inText.length, 5, 'Every citation with initials is still listed');
   assert.deepEqual(inText.map((e) => e.deduction), [1, 0, 0, 0, 0], 'The same mistake throughout counts once (-1)');
@@ -518,18 +518,20 @@ test('PDF highlights: colored fill rectangles are read and attached to bibliogra
   assert.equal(paras.find((p) => p.text.startsWith('Straw')).highlightColor, 'f1c232');
 });
 
-test('A source cited with the wrong year still counts toward the source minimum (the mismatch is deducted once)', () => {
-  const SACCONE = 'Saccone, G., Buonomo, G., Locci, M. 2026. Exercise in pregnancy and risk of postpartum depression: a randomised controlled trial. BJOG 133: 211–217. https://doi.org/10.1111/1471-0528.70010';
+test('A source cited with the wrong year still counts toward the source minimum (the mismatch is deducted once under Body Citation Mechanics)', () => {
+  const SACCONE = 'Saccone, G., Buonomo, G., and Locci, M. 2026. Exercise in pregnancy and risk of postpartum depression: a randomised controlled trial. BJOG 133: 211–217. https://doi.org/10.1111/1471-0528.70010';
   const { l2, baseline } = analyzePaper(
     ['Scores fell in the intervention arm (Saccone et al., 2025). A second trial found the same (Hwang et al., 2024).'],
     [HWANG, SACCONE],
   );
   assert.deepEqual(l2.crossCheck.unusedReferences.map((r) => r.firstAuthorLast), ['Saccone']);
+  assert.deepEqual(l2.crossCheck.trulyUnusedReferences, [], 'Year mismatch must not count as a truly unused reference');
   const b = baseline();
   assert.equal(b.sourceCounts.eligiblePeerReviewed, 2, 'Saccone is cited, just with the wrong year');
-  const missing = b.errorsByCategory.missing_duplicate_unused_refs;
-  assert.equal(missing.reduce((s, e) => s + e.deduction, 0), 1.5);
-  assert.match(missing.find((e) => e.deduction > 0).explanation, /year mismatch/);
+  assert.equal(b.errorsByCategory.missing_duplicate_unused_refs.reduce((s, e) => s + e.deduction, 0), 0, 'Not double-penalized as unused/orphan');
+  const inText = b.errorsByCategory.pechenik_intext;
+  assert.equal(inText.reduce((s, e) => s + e.deduction, 0), 0.5, 'Isolated year mismatch = -0.5 under Body Citation Mechanics');
+  assert.match(inText.find((e) => e.deduction > 0).explanation, /year mismatch/i);
 });
 
 test('Section summaries: needs-work lines are grouped with an example; good lines name what is there', () => {
@@ -558,7 +560,8 @@ test('Section summaries: needs-work lines are grouped with an example; good line
 
 test('Bibliography: a mistake repeated across entries counts once (-1); a one-off mistake is -0.5', () => {
   // Same DOI mistake ("doi: 10…" instead of a https://doi.org link) on all three entries, plus one Title Case title
-  const asBareDoi = (entry) => entry.replace('https://doi.org/', 'doi: ');
+  const withAnd = (entry) => entry.replace(/,\s+([A-Z][a-z]+,\s+[A-Z]\.(?:[A-Z]\.)?)\s+(?=\d{4}\.)/, ', and $1 ');
+  const asBareDoi = (entry) => withAnd(entry).replace('https://doi.org/', 'doi: ');
   const { l2, baseline } = analyzePaper(
     ['Responses differ (Gao et al., 2025; Mustieles et al., 2023). Morozova et al. (2024) found changes in gene expression.'],
     [
@@ -622,14 +625,17 @@ test('Bibliography: a color legend, initials without periods, and a "times cited
   assert.deepEqual(named.l2.references.map((r) => r.declaredType), ['review', 'primary', 'primary', 'review']);
 });
 
-test('Bibliography: one entry out of alphabetical order is a single error (-0.5)', () => {
+test('Bibliography: one entry out of alphabetical order is a single error (-3.0 Developing band in Bibliography 6c)', () => {
   const { l2, baseline } = analyzePaper(
     ['Fungal diversity falls in compacted soil (Adams, 2023). Runoff reduces root colonization (Baker and Cruz, 2025). Networks persist under mowing (Ng, 2026).'],
     ['Primary Research Articles', BAKER, 'Review Articles', NG, ADAMS],
   );
   const alpha = l2.referenceListErrors.filter((e) => /Not alphabetized/.test(e.message));
   assert.equal(alpha.length, 1);
-  assert.equal(baseline().errorsByCategory.pechenik_bibliography.find((e) => /Not alphabetized/.test(e.explanation)).deduction, 0.5);
+  const b = baseline();
+  assert.equal(b.errorsByCategory.pechenik_bibliography.find((e) => /Not alphabetized/.test(e.explanation)).deduction, 3);
+  assert.equal(b.deductionSummary.find((r) => r.id === 'bib_mechanics').points, 3);
+  assert.equal(b.deductionSummary.find((r) => r.id === 'pechenik_bibliography').points, 0);
 });
 
 test('Quotes: a scientific quote is credited to the citation that follows it, not an earlier one', () => {
