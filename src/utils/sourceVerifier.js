@@ -72,6 +72,36 @@ export function titleSimilarity(a, b) {
   return union > 0 ? overlap / union : 0;
 }
 
+function editDistance(a, b) {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j += 1) d[0][j] = j;
+  for (let i = 1; i <= a.length; i += 1) {
+    for (let j = 1; j <= b.length; j += 1) {
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+  }
+  return d[a.length][b.length];
+}
+
+/**
+ * Coauthors listed in the bibliography who are not authors of the article the DOI points to (the first author
+ * already matched): "Listed coauthors Hall and Moss are not authors of this article; it lists Usui and Ito."
+ * A one-letter slip in a long name is a spelling issue, not a wrong person, and is left alone.
+ * Returns the message, or null.
+ */
+export function findCoauthorDiscrepancy(ref, record) {
+  const listed = (ref?.allAuthorSurnames || []).slice(1).filter((n) => n && !/^et$|^al\.?$/i.test(n));
+  const indexed = (record?.authors || []).map((a) => a.family).filter(Boolean);
+  if (listed.length === 0 || indexed.length < 2) return null;
+  const norm = indexed.map(normalizeSurname);
+  const close = (a, b) => a === b || (a.length > 4 && b.length > 4 && editDistance(a, b) <= 1);
+  const wrong = listed.filter((n) => !norm.some((r) => close(normalizeSurname(n), r)));
+  if (wrong.length === 0) return null;
+  const listedNorm = (ref.allAuthorSurnames || []).map(normalizeSurname);
+  const unlisted = indexed.filter((n) => !listedNorm.some((l) => close(l, normalizeSurname(n))));
+  return `Coauthor names don't match the published article: ${wrong.join(', ')} ${wrong.length === 1 ? 'is' : 'are'} not ${wrong.length === 1 ? 'an author' : 'authors'} of it${unlisted.length ? `; it lists ${unlisted.slice(0, 4).join(', ')}${unlisted.length > 4 ? ' and others' : ''}` : ''} (checked against the DOI record).`;
+}
+
 function normalizeSurname(s) {
   return (s || '')
     .toLowerCase()
@@ -296,6 +326,8 @@ export function classifyVerificationResult(
     }
   }
 
+  const coauthorDiscrepancy = findCoauthorDiscrepancy(ref, record);
+
   // Distinguish: DOI resolved to a completely different paper OR major conflicts -> Metadata Mismatch / Partially Fabricated
   const majorTitleConflict = sim < 0.45;
   const majorAuthorConflict = Boolean(subFirst && recFirst && !authorMatches);
@@ -371,6 +403,7 @@ export function classifyVerificationResult(
       abstract: record.abstract || null,
       isWithinRecency: false,
       isBorderlineRecency,
+      coauthorDiscrepancy,
       isPeerReviewed: record.isPeerReviewed,
       inferredArticleKind: record.inferredArticleKind,
     };
@@ -385,6 +418,7 @@ export function classifyVerificationResult(
     abstract: record.abstract || null,
     isWithinRecency: true,
     isPeerReviewed: record.isPeerReviewed !== false,
+    coauthorDiscrepancy,
     inferredArticleKind: record.inferredArticleKind,
   };
 }

@@ -47,6 +47,7 @@ function analyzePaperRecord(rawPaper, config, existingState = {}) {
   const manualSplitIndex = existingState.manualSplitIndex ?? null;
   const verifications = existingState.verifications || {};
   const pointOverrides = existingState.pointOverrides || {};
+  const rowDeductions = existingState.rowDeductions || [];
 
   const paperTitle = rawPaper.paperTitle || detectPaperTitle(rawPaper.rawText, rawPaper.studentName);
   const enrichedPaper = { ...rawPaper, paperTitle };
@@ -79,6 +80,7 @@ function analyzePaperRecord(rawPaper, config, existingState = {}) {
     manualSplitIndex,
     verifications,
     pointOverrides,
+    rowDeductions,
     layer1,
     layer2,
     writingConsistency,
@@ -129,6 +131,7 @@ export default function App() {
           manualSplitIndex: st.manualSplitIndex,
           verifications: st.verifications,
           pointOverrides: st.pointOverrides,
+          rowDeductions: st.rowDeductions,
           grading: st.grading,
           preserveGemini: true,
         }),
@@ -197,6 +200,7 @@ export default function App() {
           manualSplitIndex: splitIndex,
           verifications: {},
           pointOverrides: st.pointOverrides,
+          rowDeductions: st.rowDeductions,
           preserveGemini: false,
         });
       }),
@@ -234,6 +238,7 @@ export default function App() {
             manualSplitIndex: st.manualSplitIndex,
             verifications: resultsByRefId,
             pointOverrides: st.pointOverrides,
+            rowDeductions: st.rowDeductions,
             grading: st.grading,
             preserveGemini: false,
           });
@@ -263,6 +268,7 @@ export default function App() {
             manualSplitIndex: st.manualSplitIndex,
             verifications: nextVer,
             pointOverrides: st.pointOverrides,
+            rowDeductions: st.rowDeductions,
             grading: st.grading,
             preserveGemini: false,
           });
@@ -332,7 +338,26 @@ export default function App() {
 
   const handleResetOverrides = (studentId) => {
     setStudents((prev) =>
-      prev.map((st) => (st.id === studentId ? { ...st, pointOverrides: {} } : st)),
+      prev.map((st) => (st.id === studentId ? { ...st, pointOverrides: {}, rowDeductions: [] } : st)),
+    );
+  };
+
+  // The instructor's own deductions, each under one rubric row (content judgments the automatic checks can't make)
+  const handleAddRowDeduction = (studentId, deduction) => {
+    setStudents((prev) =>
+      prev.map((st) =>
+        st.id === studentId
+          ? { ...st, rowDeductions: [...(st.rowDeductions || []), { ...deduction, id: `rd_${Date.now()}_${Math.random().toString(36).slice(2, 7)}` }] }
+          : st,
+      ),
+    );
+  };
+
+  const handleRemoveRowDeduction = (studentId, deductionId) => {
+    setStudents((prev) =>
+      prev.map((st) =>
+        st.id === studentId ? { ...st, rowDeductions: (st.rowDeductions || []).filter((d) => d.id !== deductionId) } : st,
+      ),
     );
   };
 
@@ -462,6 +487,8 @@ export default function App() {
                     onRunGemini={handleRunGemini}
                     onUpdatePointOverride={handleUpdatePointOverride}
                     onResetOverrides={handleResetOverrides}
+                    onAddRowDeduction={handleAddRowDeduction}
+                    onRemoveRowDeduction={handleRemoveRowDeduction}
                     onExportMarkdown={handleExportStudentMarkdown}
                     onOpenSettings={() => setShowSettings(true)}
                   />

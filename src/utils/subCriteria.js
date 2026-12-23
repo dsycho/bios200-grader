@@ -62,6 +62,37 @@ const SECTION_RULES = {
   ],
 };
 
+// The short row names the instructor's own reports use ("Paragraph 1 (4.0/5, -1.0)")
+export const SUB_CRITERION_REPORT_NAMES = {
+  abs_context: 'Context, Problem & Review Focus',
+  abs_synthesis: 'Thematic Synthesis & Conclusion',
+  abs_uncertainty: 'Uncertainty & Significance',
+  abs_mechanics: 'Conciseness & Formatting Mechanics',
+  abs_voice: 'Scientific Voice & Originality',
+  intro_p1: 'Paragraph 1',
+  intro_p2: 'Paragraph 2',
+  intro_p3: 'Paragraph 3',
+  intro_flow: 'Structural Progression & Mechanics',
+  intro_voice: 'Scientific Voice & Originality',
+  body_claims: 'Paragraphs A',
+  body_evidence: 'Paragraphs B',
+  body_synthesis: 'Paragraphs C',
+  body_citations: 'Citation Mechanics',
+  body_voice: 'Scientific Voice & Originality',
+  disc_p1: 'Paragraph 1',
+  disc_p2: 'Paragraph 2',
+  disc_p3: 'Paragraph 3',
+  disc_flow: 'Synthesis Mechanics & Narrative Flow',
+  disc_voice: 'Scientific Voice & Integrity',
+  fs_passages: 'Three Passages & 5-Step Framework',
+  fs_vocation: 'Final Integration & Vocation',
+  fs_flow: 'Structural Alignment & Flow',
+  fs_depth: 'Tone & Originality',
+  bib_sources: 'Source Count & Type',
+  bib_pechenik: 'Pechenik Formatting',
+  bib_mechanics: 'Article-Type & Mechanics',
+};
+
 // Spread over the whole section (a missing section or a word-count shortfall is not one criterion's fault)
 const SPREAD = /missing required section|word count/i;
 
@@ -113,7 +144,8 @@ export function buildSubCriteria(sectionId, reasons = []) {
     const deducted = Math.round(Math.min(row.maxPoints, row.asked) * 2) / 2;
     return {
       id: row.id,
-      name: row.name,
+      name: SUB_CRITERION_REPORT_NAMES[row.id] || row.name,
+      rubricName: row.name,
       maxPoints: row.maxPoints,
       earnedPoints: Math.round((row.maxPoints - deducted) * 2) / 2,
       deducted,
@@ -123,7 +155,18 @@ export function buildSubCriteria(sectionId, reasons = []) {
   });
 }
 
-/** "Scientific Voice & Originality (No Direct Quotes) (0/2, -2)" */
+const pt = (n) => Number(n).toFixed(1);
+
+/** "Scientific Voice & Originality (0.0/2, -2.0)" */
 export function subCriterionLabel(c) {
-  return `${c.name} (${c.earnedPoints}/${c.maxPoints}${c.deducted > 0 ? `, -${c.deducted}` : ''})`;
+  return `${c.name} (${pt(c.earnedPoints)}/${c.maxPoints}${c.deducted > 0 ? `, -${pt(c.deducted)}` : ''})`;
+}
+
+/** "All other Abstract criteria met (5/5, 6/6, 4/4, 2/2)." — the rows with nothing deducted */
+export function otherCriteriaMetNote(sectionTitle, subCriteria = []) {
+  const full = subCriteria.filter((c) => !(c.deducted > 0));
+  if (full.length === 0) return '';
+  const charged = subCriteria.length - full.length;
+  const shortTitle = String(sectionTitle).split(/[:/]/)[0].trim();
+  return `${charged > 0 ? 'All other' : 'All'} ${shortTitle} criteria met (${full.map((c) => `${c.maxPoints}/${c.maxPoints}`).join(', ')}).`;
 }

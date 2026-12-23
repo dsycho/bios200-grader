@@ -5,14 +5,39 @@
 
 import { TOTAL_RUBRIC_POINTS, getLetterGrade, sanitizeParagraphTerms } from '../data/rubric.js';
 import { VERIFICATION_STATUS } from './sourceVerifier.js';
-import { subCriterionLabel } from './subCriteria.js';
+import { buildSubCriteria, subCriterionLabel, otherCriteriaMetNote } from './subCriteria.js';
 import {
   ERROR_CATEGORIES,
   formatSectionCanvasFeedback,
   buildAllSectionsCanvasFeedback,
 } from './geminiGrader.js';
 
-export function computeEffectiveScores(grading, pointOverrides = {}) {
+const roundHalf = (n) => Math.round(n * 2) / 2;
+
+/**
+ * An instructor's own deductions, each under one rubric row: [{ id, sectionId, criterionId, points, note }].
+ * They join the section's automatic deductions, so the row caps, the report and the Canvas comments include them.
+ */
+function withInstructorDeductions(s, rowDeductions = []) {
+  const extra = (rowDeductions || [])
+    .filter((d) => d && d.sectionId === s.sectionId && Number(d.points) > 0)
+    .map((d) => ({
+      category: 'Instructor review',
+      points: roundHalf(Number(d.points)),
+      explanation: String(d.note || '').trim() || 'Instructor deduction.',
+      criterionId: d.criterionId,
+      instructorDeductionId: d.id,
+    }));
+  if (extra.length === 0) return s;
+  const before = s.subCriteria?.length ? s.subCriteria : buildSubCriteria(s.sectionId, s.deductionReasons || []);
+  const deductionReasons = [...(s.deductionReasons || []), ...extra];
+  const subCriteria = buildSubCriteria(s.sectionId, deductionReasons);
+  const sum = (rows) => rows.reduce((t, c) => t + c.deducted, 0);
+  const earnedPoints = roundHalf(Math.max(0, Math.min(s.maxPoints, s.earnedPoints - (sum(subCriteria) - sum(before)))));
+  return { ...s, deductionReasons, subCriteria, earnedPoints, autoEarnedPoints: s.earnedPoints, canvasFeedback: null };
+}
+
+export function computeEffectiveScores(grading, pointOverrides = {}, rowDeductions = []) {
   if (!grading) {
     return {
       sections: [],
@@ -23,7 +48,8 @@ export function computeEffectiveScores(grading, pointOverrides = {}) {
       gradeLabel: '',
     };
   }
-  const sections = grading.rubricScores.map((s) => {
+  const sections = grading.rubricScores.map((auto) => {
+    const s = withInstructorDeductions(auto, rowDeductions);
     const override = pointOverrides[s.sectionId];
     const hasOverride = override !== undefined && override !== null && override !== '';
     const effective = hasOverride
@@ -51,6 +77,7 @@ export function computeEffectiveScores(grading, pointOverrides = {}) {
           deductionReasons: s.deductionReasons,
           coachingTips: s.coachingTips,
           rationale: s.rationale,
+          subCriteria: s.subCriteria,
         });
     return {
       ...s,
@@ -58,6 +85,7 @@ export function computeEffectiveScores(grading, pointOverrides = {}) {
       missingPoints,
       isOverridden,
       originalEarnedPoints: s.earnedPoints,
+      instructorDeductionCount: (s.deductionReasons || []).filter((r) => r.instructorDeductionId).length,
       canvasFeedback,
     };
   });
@@ -161,9 +189,73 @@ function escMd(s) {
   return sanitizeParagraphTerms(String(s ?? '')).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ').trim();
 }
 
+const pt1 = (n) => Number(n).toFixed(1);
+
+/** "Proficient, B / Strong Competency" */
+function gradeBandLabel(eff) {
+  const [level, rest] = String(eff.gradeLabel || '').split(/\s+—\s+/);
+  return rest ? `${level}, ${eff.letterGrade} / ${rest}` : `${eff.letterGrade}${level ? ` — ${level}` : ''}`;
+}
+
+/** The points a letter grade covers: "112–125.5 pts" */
+function gradeBandRange(letter) {
+  const bands = { A: [90, 100], B: [80, 90], C: [70, 80], D: [50, 70], Incomplete: [0, 50] };
+  const [lo, hi] = bands[letter] || bands.Incomplete;
+  const from = Math.ceil((lo / 100) * TOTAL_RUBRIC_POINTS * 2) / 2;
+  const to = hi === 100 ? TOTAL_RUBRIC_POINTS : Math.ceil((hi / 100) * TOTAL_RUBRIC_POINTS * 2) / 2 - 0.5;
+  return `${from}–${to} pts`;
+}
+
+/**
+ * One section's cell in the report table, row by row as in the rubric:
+ * "**Paragraph 1 (`4.0/5`, `-1.0`):** … (`-1.0`). All other Introduction criteria met (`5/5`, `2/2`)."
+ */
+function sectionRationale(sec) {
+  if (sec.isOverridden) {
+    return `Manual instructor score: ${sec.effectivePoints}/${sec.maxPoints} (automatic: ${sec.originalEarnedPoints}).`;
+  }
+  const rows = sec.subCriteria || [];
+  const charged = rows.filter((c) => c.deducted > 0);
+  if (charged.length === 0) {
+    const met = otherCriteriaMetNote(sec.sectionTitle, rows).replace(/\((.*)\)/, (m, inner) => `(${inner.split(', ').map((x) => `\`${x}\``).join(', ')})`);
+    return [sec.strengths?.join(' '), met].filter(Boolean).join(' ') || 'No points deducted.';
+  }
+  // A missing section or a word-count shortfall is spread over several rows: say it once
+  const spreadKey = (r) => (/missing required section|word count/i.test(r.category) ? `${r.category}|${r.explanation}` : null);
+  const spread = new Map();
+  for (const c of charged) {
+    for (const r of c.reasons) {
+      const k = spreadKey(r);
+      if (!k) continue;
+      if (!spread.has(k)) spread.set(k, { r, total: 0, rows: [] });
+      const e = spread.get(k);
+      e.total += r.points;
+      e.rows.push(`${c.name} \`${pt1(c.earnedPoints)}/${c.maxPoints}\``);
+    }
+  }
+  const spreadParts = [...spread.values()].map(
+    ({ r, total, rows: names }) =>
+      `**${r.category} (\`-${pt1(total)}\`):** ${r.explanation.replace(/\.$/, '')} — ${names.join(', ')}.`,
+  );
+  const parts = charged
+    .map((c) => ({ ...c, reasons: c.reasons.filter((r) => !spreadKey(r)) }))
+    .filter((c) => c.reasons.length > 0)
+    .map((c) => {
+    const items = c.reasons
+      .map((r) => {
+        const what = r.category === 'Instructor review' ? r.explanation.replace(/\.$/, '') : `${r.category.toLowerCase()} — ${r.explanation.replace(/\.$/, '')}`;
+        return `${what} (\`-${pt1(r.points)}\`)`;
+      })
+      .join('; ');
+    return `**${c.name} (\`${pt1(c.earnedPoints)}/${c.maxPoints}\`, \`-${pt1(c.deducted)}\`):** ${items}${c.capped ? ` (capped at this row's ${c.maxPoints} pts)` : ''}.`;
+  });
+  const met = otherCriteriaMetNote(sec.sectionTitle, rows).replace(/\((.*)\)/, (m, inner) => `(${inner.split(', ').map((x) => `\`${x}\``).join(', ')})`);
+  return [...spreadParts, ...parts, met].filter(Boolean).join(' ');
+}
+
 export function generateStudentMarkdownReport(student, config) {
-  const { layer2, verifications, grading, pointOverrides } = student;
-  const eff = computeEffectiveScores(grading, pointOverrides);
+  const { layer2, verifications, grading, pointOverrides, rowDeductions } = student;
+  const eff = computeEffectiveScores(grading, pointOverrides, rowDeductions);
   const complianceRows = buildComplianceRows(student, config);
   const cutoffYear = new Date().getFullYear() - config.recencyYears;
   const yearMismatchRefIds = new Set((layer2.crossCheck.yearMismatchPairs || []).map((p) => p.reference.id));
@@ -174,39 +266,17 @@ export function generateStudentMarkdownReport(student, config) {
     '',
     `**Student name:** ${student.studentName}  `,
     `**Paper title:** ${student.paperTitle || 'Untitled Review Paper'}  `,
-    `**Final score:** ${eff.totalScore} / ${TOTAL_RUBRIC_POINTS} (${eff.percentage}% — ${eff.letterGrade})`,
+    `**Final Score:** **${eff.totalScore} / ${TOTAL_RUBRIC_POINTS} (${eff.percentage}%) — ${gradeBandLabel(eff)}** *(${gradeBandRange(eff.letterGrade)})*`,
     '',
     `## Master Rubric Section Breakdown (140 pts)`,
     '',
-    '| Section | Possible | Earned | Deducted | Sub-criteria | Concise Zero-Pushback Rationale |',
-    '|---|---:|---:|---:|---|---|',
+    '| Assignment Section | Possible | Earned | Deducted | Rubric-Grounded, Zero-Pushback Deductions |',
+    '| --- | --- | --- | --- | --- |',
     ...eff.sections.map((sec, idx) => {
-      const deductedLabel = sec.missingPoints > 0 ? `-${sec.missingPoints}` : '0';
-      const subText =
-        sec.subCriteria?.length && !sec.isOverridden ? sec.subCriteria.map((c) => subCriterionLabel(c)).join('; ') : '—';
-      const charged = (sec.subCriteria || []).filter((c) => c.deducted > 0);
-      const rationaleText =
-        charged.length > 0 && !sec.isOverridden
-          ? charged
-              .map(
-                (c) =>
-                  `${c.name}: ${c.reasons.map((r) => `${r.category}${r.points ? ` (-${r.points})` : ''}: ${r.explanation}`).join(' ; ')}`,
-              )
-              .join(' ; ')
-          : sec.deductionReasons?.length > 0
-          ? sec.deductionReasons
-              .map((r) => `${r.category}${r.points ? ` (-${r.points})` : ''}: ${r.explanation}`)
-              .join(' ; ')
-          : sec.missingPoints > 0
-            ? sec.isOverridden
-              ? `Manual instructor adjustment (-${sec.missingPoints} pts)`
-              : sec.rationale || `-${sec.missingPoints} pts`
-            : sec.strengths?.length
-              ? `No points deducted. ${sec.strengths.join(' ')}`
-              : 'No points deducted.';
-      return `| ${idx + 1}. ${escMd(sec.sectionTitle)} | ${sec.maxPoints} | ${sec.effectivePoints} | ${deductedLabel} | ${escMd(subText)} | ${escMd(rationaleText)} |`;
+      const deductedLabel = sec.missingPoints > 0 ? `**-${pt1(sec.missingPoints)}**` : '**0.0**';
+      return `| **${idx + 1}. ${escMd(sec.sectionTitle)}** | ${sec.maxPoints} | **${pt1(sec.effectivePoints)}** | ${deductedLabel} | ${escMd(sectionRationale(sec))} |`;
     }),
-    `| **Total** | **${TOTAL_RUBRIC_POINTS}** | **${eff.totalScore}** | **${eff.totalDeductions > 0 ? `-${eff.totalDeductions}` : '0'}** | | **${eff.percentage}% — ${eff.letterGrade}** |`,
+    `| **TOTAL** | **${TOTAL_RUBRIC_POINTS}** | **${eff.totalScore}** | **${eff.totalDeductions > 0 ? `-${eff.totalDeductions}` : '0'}** | **${eff.percentage}% — ${gradeBandLabel(eff)}** |`,
     '',
     `## A. Overall Assignment Compliance`,
     '',
@@ -373,7 +443,7 @@ export function generateBatchCsv(students, config) {
   ];
 
   const rows = students.map((st) => {
-    const eff = computeEffectiveScores(st.grading, st.pointOverrides);
+    const eff = computeEffectiveScores(st.grading, st.pointOverrides, st.rowDeductions);
     const secMap = Object.fromEntries(eff.sections.map((s) => [s.sectionId, s.effectivePoints]));
     const sc = st.grading?.sourceCounts || {};
     const fb = sanitizeParagraphTerms(st.grading?.studentFeedback?.canvasParagraph || '');

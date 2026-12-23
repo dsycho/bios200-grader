@@ -19,9 +19,10 @@ import { runWritingConsistencyAnalysis } from '../src/utils/writingConsistency.j
 import { runStylometryAnalysis } from '../src/utils/stylometry.js';
 import { computeDeterministicBaseline } from '../src/utils/geminiGrader.js';
 import { buildSubCriteria, criterionForReason } from '../src/utils/subCriteria.js';
-import { generateStudentMarkdownReport } from '../src/utils/exporters.js';
+import { findCoauthorDiscrepancy } from '../src/utils/sourceVerifier.js';
+import { generateStudentMarkdownReport, computeEffectiveScores } from '../src/utils/exporters.js';
 
-function gradePaper(paragraphs, metadata = {}) {
+function gradePaper(paragraphs, metadata = {}, verifications = {}) {
   const paragraphMeta = paragraphs
     .map((p) => (typeof p === 'string' ? { text: p } : p))
     .map((p) => ({ highlightColor: null, italicSpans: null, hasHangingIndent: null, ...p }));
@@ -36,7 +37,7 @@ function gradePaper(paragraphs, metadata = {}) {
   const l1 = runLayer1Analysis(paper, DEFAULT_CONFIG);
   const l2 = runLayer2Analysis(l1);
   const wc = runWritingConsistencyAnalysis(l1, l2);
-  const baseline = computeDeterministicBaseline(paper, l1, l2, {}, runStylometryAnalysis(l1, l2, {}), DEFAULT_CONFIG, wc);
+  const baseline = computeDeterministicBaseline(paper, l1, l2, verifications, runStylometryAnalysis(l1, l2, verifications), DEFAULT_CONFIG, wc);
   return { paper, l1, l2, wc, baseline };
 }
 
@@ -221,9 +222,12 @@ test('Report export: the section table lists each sub-criterion with its points'
     { studentName: 'Sam Park', paperTitle: 'Soil Fungi', fileName: paper.fileName, layer1: l1, layer2: l2, grading: baseline, writingConsistency: wc, verifications: {} },
     DEFAULT_CONFIG,
   );
-  assert.match(md, /Scientific Voice & Originality \(No Direct Quotes\) \(0\/2, -2\)/);
+  assert.match(md, /\*\*Scientific Voice & Originality \(`0\.0\/2`, `-2\.0`\):\*\* originality \/ copying — \d+ words copied without quotation marks \(Turnitin match #4/);
+  assert.match(md, /All other Introduction criteria met \(`5\/5`, `5\/5`, `5\/5`, `3\/3`\)\./);
+  assert.match(md, /\| \*\*TOTAL\*\* \| \*\*140\*\* \|/);
+  assert.match(md, /\*\*Missing required section \(`-20\.0`\):\*\* Required "4\. Discussion \/ Conclusion" section was not detected in the manuscript — Paragraph 1 `0\.0\/5`/);
   const canvas = baseline.rubricScores.find((s) => s.sectionId === 'introduction').canvasFeedback;
-  assert.match(canvas, /Point Deductions:\nScientific Voice & Originality \(No Direct Quotes\) \(0\/2, -2\):\n- Originality \/ copying \(-2 pts\)/);
+  assert.match(canvas, /Point Deductions:\nScientific Voice & Originality \(0\.0\/2, -2\.0\):\n- Originality \/ copying \(-2 pts\)/);
 });
 
 test('OCR repairs: lost periods, doubled commas, and misread link hosts', () => {
@@ -275,4 +279,81 @@ test('OCR: page pictures are enlarged in JavaScript, the same way in every brows
   assert.deepEqual(px(7, 3), [255, 255, 255, 255], 'solid white stays white');
   assert.ok(px(3, 1)[0] > 0 && px(4, 1)[0] < 255, 'the edge is smoothed');
   assert.deepEqual(upscaleRgba(src, w, h, 8, 4), out, 'the same pixels every time');
+});
+
+test('Instructor deductions: added under a rubric row, they count toward the score, the report and the Canvas comment', () => {
+  const intro = `Fungal threads matter because ${COPIED} (Adams et al., 2023). Our review asks how drought changes these networks.`;
+  const { paper, l1, l2, wc, baseline } = gradePaper(paperWith(intro), {
+    turnitinMatches: [{ number: 4, matchedWords: 26, pieces: [{ text: COPIED, matchedWords: 26, spanWords: 26, hits: '1'.repeat(26) }] }],
+  });
+  const rowDeductions = [
+    { id: 'a', sectionId: 'introduction', criterionId: 'intro_p1', points: 1, note: 'The drought statistic comes from another study, not Adams et al. (2023).' },
+    { id: 'b', sectionId: 'introduction', criterionId: 'intro_voice', points: 1, note: 'Another copied sentence.' },
+  ];
+  const before = computeEffectiveScores(baseline, {}, []);
+  const after = computeEffectiveScores(baseline, {}, rowDeductions);
+  const intro0 = before.sections.find((s) => s.sectionId === 'introduction');
+  const intro1 = after.sections.find((s) => s.sectionId === 'introduction');
+  assert.equal(intro1.effectivePoints, intro0.effectivePoints - 1, 'Voice & Originality was already 0/2, so only Paragraph 1 costs more');
+  assert.equal(after.totalScore, before.totalScore - 1);
+  assert.equal(intro1.subCriteria.find((c) => c.id === 'intro_p1').earnedPoints, 4);
+  assert.match(intro1.canvasFeedback, /Paragraph 1 \(4\.0\/5, -1\.0\):\n- Instructor review \(-1 pt\): The drought statistic comes from another study/);
+
+  const md = generateStudentMarkdownReport(
+    { studentName: 'Sam Park', paperTitle: 'Soil Fungi', fileName: paper.fileName, layer1: l1, layer2: l2, grading: baseline, writingConsistency: wc, verifications: {}, rowDeductions },
+    DEFAULT_CONFIG,
+  );
+  assert.match(md, /\*\*Paragraph 1 \(`4\.0\/5`, `-1\.0`\):\*\* The drought statistic comes from another study, not Adams et al\. \(2023\) \(`-1\.0`\)\./);
+});
+
+test('After Verify All: coauthors who are not authors of the DOI’s article cost 6b -0.5', () => {
+  const ref = { allAuthorSurnames: ['Adams', 'Hall', 'Moss'] };
+  const record = { authors: [{ family: 'Adams' }, { family: 'Usui' }, { family: 'Ito' }] };
+  assert.match(findCoauthorDiscrepancy(ref, record), /Hall, Moss are not authors of it; it lists Usui, Ito/);
+  const longer = { authors: [{ family: 'Adams' }, { family: 'Okamura' }, { family: 'Ito' }] };
+  assert.equal(findCoauthorDiscrepancy({ allAuthorSurnames: ['Adams', 'Okamurra', 'Ito'] }, longer), null, 'a one-letter slip in a long name is not a wrong person');
+
+  const paras = paperWith('Fungi move water between trees (Adams et al., 2023; Baker and Ng, 2024).');
+  const verifications = {
+    'ref-1': { status: 'Verified', coauthorDiscrepancy: findCoauthorDiscrepancy({ allAuthorSurnames: ['Adams', 'Baker', 'Ng'] }, { authors: [{ family: 'Adams' }, { family: 'Usui' }, { family: 'Ito' }] }) },
+  };
+  const { baseline } = gradePaper(paras, {}, verifications);
+  const errs = baseline.errorsByCategory.pechenik_bibliography.filter((e) => /Coauthor names don't match/.test(e.explanation));
+  assert.equal(errs.length, 1);
+  const bib = baseline.rubricScores.find((s) => s.sectionId === 'bibliography');
+  assert.match(bib.subCriteria.find((c) => c.id === 'bib_pechenik').reasons[0].explanation, /wrong coauthors/);
+});
+
+test('After Verify All: a result worded like one source’s abstract but cited to another is a -1 under Paragraphs B', () => {
+  const finding =
+    'plants in the watered plots kept a higher share of green leaves and a lower rate of branch loss through the dry season';
+  const body = `A long field study tracked drought responses. Trees in the watered plots fared better: ${finding} (Adams et al., 2023). Later work agreed.`;
+  const verifications = {
+    'ref-2': {
+      status: 'Verified',
+      abstract: `We ran a three-year irrigation trial in two forests. ${finding[0].toUpperCase()}${finding.slice(1)}, compared with unwatered controls, and fungal networks grew larger.`,
+    },
+  };
+  const { baseline } = gradePaper(paperWith('Fungi move water between trees (Baker and Ng, 2024). Our review asks how.', body), {}, verifications);
+  const evidence = baseline.rubricScores.find((s) => s.sectionId === 'body').subCriteria.find((c) => c.id === 'body_evidence');
+  assert.equal(evidence.earnedPoints, 13, 'Paragraphs B 13/14');
+  assert.match(evidence.reasons[0].explanation, /credited to Adams et al\. \(2023\), but its wording comes from the abstract of Baker \(2024\)/);
+});
+
+test('After Verify All: a duplicate-DOI entry whose authors don’t match the DOI is charged once, and the real entry counts', () => {
+  const paras = paperWith('Fungi move water between trees (Adams et al., 2023; Baker and Ng, 2024; Cole and Diaz, 2024).');
+  paras.push({ text: 'Cole, P., and Diaz, M. 2024. Fungal networks in dry soils. Soil Biol. 12: 20-31. https://doi.org/10.1000/test.0002' });
+  const refsOf = gradePaper(paras).l2.references;
+  const id = (name) => refsOf.find((r) => r.firstAuthorLast === name).id;
+  const verifications = {
+    [id('Adams')]: { status: 'Verified', inferredArticleKind: 'primary' },
+    [id('Baker')]: { status: 'Verified', inferredArticleKind: 'primary' },
+    [id('Cole')]: { status: 'Metadata Mismatch / Partially Fabricated', discrepancies: ['Author mismatch.'], inferredArticleKind: 'primary' },
+  };
+  const { baseline } = gradePaper(paras, {}, verifications);
+  const sources = baseline.rubricScores.find((s) => s.sectionId === 'bibliography').subCriteria.find((c) => c.id === 'bib_sources');
+  const categories = sources.reasons.map((r) => r.category);
+  assert.ok(categories.includes('Unused / missing / duplicate refs'));
+  assert.ok(!categories.includes('Source authenticity & recency'), 'not charged a second time as mismatched');
+  assert.equal(baseline.sourceCounts.eligiblePeerReviewed, 2, 'Adams and Baker count; the copy does not');
 });
