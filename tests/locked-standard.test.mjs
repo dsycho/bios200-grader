@@ -695,7 +695,7 @@ test('15. Section 8 required output format: Section Summary Table & per-section 
   // Markdown export includes Section 8 table headers (Possible | Earned | Deducted) & per-section Canvas feedback & reconciled citation
   const studentObj = { ...paper, layer1: l1, layer2: l2, verifications: {}, stylometry: stylo, writingConsistency: wc, grading: baseline, pointOverrides: {} };
   const md = generateStudentMarkdownReport(studentObj, DEFAULT_CONFIG);
-  assert.ok(md.includes('| Section | Possible | Earned | Deducted | Concise Zero-Pushback Rationale |'));
+  assert.ok(md.includes('| Section | Possible | Earned | Deducted | Sub-criteria | Concise Zero-Pushback Rationale |'));
   assert.ok(md.includes('Ready-to-Paste Canvas Feedback by Section'));
   assert.ok(md.includes('Yes (year mismatch)'));
 

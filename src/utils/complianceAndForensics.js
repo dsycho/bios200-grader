@@ -677,3 +677,118 @@ export function scanAbstractWordSpans(
   return findings;
 }
 
+
+/**
+ * Applies the 10-word floor to the matches Turnitin highlighted in a similarity report
+ * (paper.metadata.turnitinMatches, read from the report's highlights).
+ * - Each highlighted piece is found in the paper to learn its section and paragraph.
+ * - Excluded: the bibliography, the header/title, Scripture (quotes or verse references in Faith & Science),
+ *   and anything already graded as a direct quotation.
+ * - Counts highlighted words that are not technical/statistical terms or citations.
+ *   15+ = copied sentence (verbatim deduction); 10–14 = patchwriting (flagged for paraphrase review, or the
+ *   patchwriting deduction when the standard says so); under 10 = incidental (no flag).
+ */
+export function scanTurnitinMatches(
+  manuscriptParagraphs = [],
+  paragraphSections = {},
+  quotes = {},
+  turnitinMatches = [],
+  config = null,
+) {
+  const std = resolveGradingStandard(config);
+  const o = std.originality;
+  if (!Array.isArray(turnitinMatches) || turnitinMatches.length === 0) return [];
+  const norm = (w) => w.toLowerCase().replace(/[’']/g, "'").replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '');
+  const paraTokens = manuscriptParagraphs.map((p) => ({
+    para: p,
+    tokens: [...p.text.matchAll(/\S+/g)].map((m) => ({ n: norm(m[0]), start: m.index, end: m.index + m[0].length })).filter((t) => t.n),
+  }));
+  const quoteSpans = [...(quotes?.permittedBiblicalQuotes || []), ...(quotes?.scientificQuotes || [])];
+
+  const findings = [];
+  for (const match of turnitinMatches) {
+    for (const piece of match.pieces || []) {
+      const words = String(piece.text || '').split(/\s+/).filter(Boolean);
+      const hits = String(piece.hits || '1'.repeat(words.length));
+      const pieceNorm = words.map(norm);
+      // Where in the paper: the paragraph sharing the longest run of consecutive words with the piece
+      let best = null;
+      for (const pt of paraTokens) {
+        for (let i = 0; i < pt.tokens.length; i += 1) {
+          for (let j = 0; j < pieceNorm.length; j += 1) {
+            if (!pieceNorm[j] || pt.tokens[i].n !== pieceNorm[j]) continue;
+            let len = 0;
+            while (i + len < pt.tokens.length && j + len < pieceNorm.length && pt.tokens[i + len].n === pieceNorm[j + len]) len += 1;
+            if (!best || len > best.len) best = { pt, i, j, len };
+          }
+        }
+      }
+      if (!best || best.len < Math.max(3, Math.ceil(pieceNorm.filter(Boolean).length * 0.4))) continue;
+      const { para } = best.pt;
+      const section = paragraphSections[para.index] || 'body';
+      if (section === 'header' || section === 'bibliography' || para.isHeading) continue;
+
+      // The piece's character span in the paragraph
+      const startTok = Math.max(0, best.i - best.j);
+      const endTok = Math.min(best.pt.tokens.length - 1, startTok + words.length - 1);
+      const startOffset = best.pt.tokens[startTok].start;
+      const endOffset = best.pt.tokens[endTok].end;
+      const passage = para.text.slice(startOffset, endOffset);
+
+      const inQuote = quoteSpans.some(
+        (q) => q.paragraphIndex === para.index && startOffset < (q.endOffset ?? 0) && endOffset > (q.startOffset ?? 0),
+      );
+      if (inQuote) continue;
+      if (section === 'faith_science' && new RegExp(SCRIPTURE_BOOK_REGEX.source, 'i').test(passage)) continue;
+
+      // Highlighted words that are not technical terms, numbers, or citations
+      const tokens = tokenizeForOverlap(words.join(' '));
+      const wordStarts = [];
+      let pos = 0;
+      for (const w of words) {
+        wordStarts.push(pos);
+        pos += w.length + 1;
+      }
+      const wordOf = (charIdx) => {
+        let k = 0;
+        while (k + 1 < wordStarts.length && wordStarts[k + 1] <= charIdx) k += 1;
+        return k;
+      };
+      const counted = new Set();
+      for (const t of tokens) {
+        const k = wordOf(t.start);
+        if (!t.isTechnical && hits[k] === '1') counted.add(k);
+      }
+      const nonTechnicalWords = counted.size;
+      if (nonTechnicalWords < o.patchwritingMinWords) continue;
+      const severity = nonTechnicalWords >= o.verbatimMinWords ? 'verbatim' : 'patchwriting';
+      findings.push({
+        source: 'turnitin',
+        matchNumber: match.number,
+        paragraphIndex: para.index,
+        section,
+        sourceLabel: `Turnitin match #${match.number}`,
+        totalMatchedWords: piece.matchedWords,
+        nonTechnicalWords,
+        startOffset,
+        endOffset,
+        passage: passage.trim(),
+        severity,
+        deduction:
+          severity === 'verbatim'
+            ? o.verbatimDeduction
+            : o.turnitinPatchwritingFlagOnly === false
+              ? o.patchwritingDeduction
+              : 0,
+        flagOnly: severity === 'patchwriting' && o.turnitinPatchwritingFlagOnly !== false,
+      });
+    }
+  }
+  // One finding per spot: a piece repeated under two badge numbers counts once (the longer reading)
+  findings.sort((a, b) => b.nonTechnicalWords - a.nonTechnicalWords);
+  const kept = [];
+  for (const f of findings) {
+    if (!kept.some((k) => k.paragraphIndex === f.paragraphIndex && f.startOffset < k.endOffset && f.endOffset > k.startOffset)) kept.push(f);
+  }
+  return kept.sort((a, b) => a.paragraphIndex - b.paragraphIndex || a.startOffset - b.startOffset);
+}

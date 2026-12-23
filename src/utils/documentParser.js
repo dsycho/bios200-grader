@@ -605,6 +605,26 @@ export function buildPdfParagraphs(pages = []) {
         }
       }
 
+      // A heading with no bold font to go by (text read from a page picture, or a plain-text heading):
+      // 1–3 flush-left lines after a finished sentence, in Title Case with no end punctuation, followed by an
+      // indented paragraph
+      if (!inBibliography && line.x <= leftMargin + 12 && (!bufText || /[.!?"”)]$/.test(bufText.trim()))) {
+        let j = i;
+        let headingText = '';
+        while (j < lines.length && j - i < 3 && lines[j].x <= leftMargin + 12) {
+          headingText = headingText ? `${headingText} ${lines[j].text}` : lines[j].text;
+          j += 1;
+          if (!isWideLine(lines[j - 1])) break;
+        }
+        const next = lines[j];
+        if (next && next.x > leftMargin + 18 && isTitleCaseHeading(headingText)) {
+          pushHeading(headingText, line.x);
+          prevLine = lines[j - 1];
+          i = j;
+          continue;
+        }
+      }
+
       const gap = prevLine !== null ? Math.abs(prevLine.y - line.y) : 0;
       const isExtraVerticalGap = prevLine !== null && gap > Math.max(medianGap * 1.38, medianGap + 8);
       const isFirstLineIndented = line.x > leftMargin + 18;
@@ -719,6 +739,61 @@ export function buildPdfParagraphs(pages = []) {
   return mergedParagraphs;
 }
 
+const MINOR_TITLE_WORDS = new Set([
+  'a', 'an', 'the', 'and', 'but', 'or', 'nor', 'for', 'so', 'yet', 'as', 'at', 'by', 'in', 'of', 'on', 'to', 'up',
+  'via', 'with', 'from', 'into', 'onto', 'over', 'than', 'that', 'vs', 'its', 'their', 'is', 'are', 'be',
+]);
+
+/** True for a heading-like phrase: capitalized words, no sentence end, no citation. */
+export function isTitleCaseHeading(text) {
+  const t = String(text || '').trim();
+  if (t.length < 8 || t.length > 220 || /[.!?:;,]$/.test(t) || !/^[A-Z0-9]/.test(t)) return false;
+  if (/[.!?]\s+[A-Z]/.test(t) || /\((?:[^)]*\b(?:19|20)\d{2})/.test(t)) return false;
+  const words = t.split(/\s+/).map((w) => w.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, '')).filter(Boolean);
+  const content = words.filter((w) => !MINOR_TITLE_WORDS.has(w.toLowerCase()));
+  if (words.length < 2 || content.length < 2) return false;
+  const capitalized = content.filter((w) => /^[A-Z0-9]/.test(w)).length;
+  return capitalized / content.length >= 0.75;
+}
+
+// Letters OCR confuses with each other ("Rnoore" for "Moore", "Chnist" for "Christ") map to one shape
+const ocrShape = (s) =>
+  s
+    .toLowerCase()
+    .replace(/rn/g, 'm')
+    .replace(/cl/g, 'd')
+    .replace(/[il1tf|!]/g, 'l')
+    .replace(/[ec]/g, 'c')
+    .replace(/[o0]/g, 'o')
+    .replace(/[nr]/g, 'n');
+
+/**
+ * In text read by OCR, an author name in the paper that differs from a bibliography surname only by letters OCR
+ * confuses is the same name misread: restore the bibliography's spelling so it is not graded as a misspelling.
+ * Changes `paragraphs` in place; returns the number of names repaired.
+ */
+export function repairOcrCitationNames(paragraphs = []) {
+  const bibStart = paragraphs.findIndex((p) => p.isHeading && PDF_BIB_HEADING_REGEX.test(p.text.trim()));
+  if (bibStart < 0) return 0;
+  const surnames = new Map();
+  for (const p of paragraphs.slice(bibStart + 1)) {
+    for (const m of p.text.matchAll(/(?:^|,\s+(?:and\s+)?)([A-Z][A-Za-z'’-]{2,}),\s+(?:[A-Z]\.)/g)) {
+      const shape = ocrShape(m[1]);
+      if (!surnames.has(shape)) surnames.set(shape, m[1]);
+    }
+  }
+  let repaired = 0;
+  for (const p of paragraphs.slice(0, bibStart)) {
+    p.text = p.text.replace(/\b([A-Z][A-Za-z'’-]{2,})(?=\s+(?:et\s*al|and\s+[A-Z]|\(|,?\s*(?:19|20)\d{2}))/g, (word) => {
+      const known = surnames.get(ocrShape(word));
+      if (!known || known === word) return word;
+      repaired += 1;
+      return known;
+    });
+  }
+  return repaired;
+}
+
 const IMAGE_PAINT_OPS = ['paintImageXObject', 'paintInlineImageXObject', 'paintImageXObjectRepeat', 'paintJpegXObject'];
 
 /** True if a page's operator list paints a picture (a scanned page, or a page exported as an image). */
@@ -825,6 +900,15 @@ export async function parsePdfFile(file, { onProgress } = {}) {
   if (picturePages.length > 0 && readWords < 150) {
     throw new Error(unreadablePdfMessage({ fileName: file.name, isTurnitinReport, reason: 'almost no text was found' }));
   }
+  let turnitinMatches = [];
+  if (picturePages.length > 0) {
+    repairOcrCitationNames(mergedParagraphs);
+    const marked = paperPages.flatMap((i) => pages[i].turnitinWords || []);
+    if (isTurnitinReport && marked.length > 0) {
+      const { collectTurnitinMatches } = await import('./pageOcr.js');
+      turnitinMatches = collectTurnitinMatches(marked);
+    }
+  }
 
   const rawText = mergedParagraphs.map((p) => p.text).join('\n\n');
   const studentName = detectStudentName(rawText, file.name);
@@ -852,6 +936,8 @@ export async function parsePdfFile(file, { onProgress } = {}) {
       hasXmlInspection: false,
       isTurnitinReport,
       turnitinSimilarityPct, // Informational only — raw % never triggers a deduction
+      // Each Turnitin match read from the report's highlights: { number, matchedWords, pieces: [{ text, matchedWords, spanWords }] }
+      turnitinMatches,
       // 'ocr' when some pages were read from their pictures: spelling, punctuation and quote marks may be misread
       textSource: picturePages.length > 0 ? 'ocr' : 'text',
       ocrPageCount: picturePages.length,

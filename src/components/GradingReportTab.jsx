@@ -18,6 +18,7 @@ import { TOTAL_RUBRIC_POINTS } from '../data/rubric.js';
 import { computeEffectiveScores, buildComplianceRows } from '../utils/exporters.js';
 import { ERROR_CATEGORIES } from '../utils/geminiGrader.js';
 import { VERIFICATION_STATUS } from '../utils/sourceVerifier.js';
+import { subCriterionLabel } from '../utils/subCriteria.js';
 
 export default function GradingReportTab({
   student,
@@ -302,14 +303,24 @@ export default function GradingReportTab({
                       </div>
                       {sec.wasCapped && (
                         <span className="text-[10px] font-medium text-[#991B1B]">
-                          Capped at -{sec.maxPoints} max (raw -{sec.rawDeductedPoints})
+                          Rubric caps applied (raw -{sec.rawDeductedPoints})
                         </span>
                       )}
                     </div>
 
                     {sec.deductionReasons?.length > 0 ? (
                       <ul className="space-y-1 text-[11px] text-[#7F1D1D] leading-snug">
-                        {sec.deductionReasons.map((reason, rIdx) => (
+                        {(sec.subCriteria?.some((c) => c.deducted > 0) && !sec.isOverridden
+                          ? sec.subCriteria
+                              .filter((c) => c.deducted > 0)
+                              .flatMap((c) => [{ header: subCriterionLabel(c) }, ...c.reasons])
+                          : sec.deductionReasons
+                        ).map((reason, rIdx) =>
+                          reason.header ? (
+                            <li key={rIdx} className="pt-0.5 text-[10.5px] font-bold text-[#991B1B]">
+                              {reason.header}
+                            </li>
+                          ) : (
                           <li key={rIdx} className="flex items-start gap-1.5">
                             {reason.points ? (
                               <span className="shrink-0 mt-0.5 px-1 py-0.2 rounded bg-white border border-[#FECACA] font-mono-code text-[10px] font-bold text-[#B91C1C]">
@@ -323,7 +334,8 @@ export default function GradingReportTab({
                               {reason.explanation}
                             </span>
                           </li>
-                        ))}
+                          ),
+                        )}
                       </ul>
                     ) : (
                       <p className="text-[11px] text-[#7F1D1D] leading-snug">

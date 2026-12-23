@@ -8,6 +8,7 @@
  * - Strictly omits deprecated `temperature`, `top_p`, and `top_k` parameters in Gemini API requests.
  */
 
+import { buildSubCriteria, subCriterionLabel } from './subCriteria.js';
 import {
   BIOS200_RUBRIC,
   TOTAL_RUBRIC_POINTS,
@@ -16,7 +17,7 @@ import {
   sanitizeParagraphTerms,
 } from '../data/rubric.js';
 import { VERIFICATION_STATUS } from './sourceVerifier.js';
-import { SCRIPTURE_BOOK_REGEX, scanAbstractWordSpans } from './complianceAndForensics.js';
+import { SCRIPTURE_BOOK_REGEX, scanAbstractWordSpans, scanTurnitinMatches } from './complianceAndForensics.js';
 import { scanProveLanguage } from './writingConsistency.js';
 import {
   describeInTextErrors,
@@ -77,6 +78,7 @@ export function formatSectionCanvasFeedback({
   deductionReasons = [],
   coachingTips = [],
   rationale = '',
+  subCriteria = null,
 }) {
   const deducted = roundHalf(Math.max(0, maxPoints - earnedPoints));
   const lines = [`${sectionTitle} (${earnedPoints} / ${maxPoints})`];
@@ -86,7 +88,19 @@ export function formatSectionCanvasFeedback({
     lines.push(`Strengths: ${cleanStrengths.join(' ')}`);
   }
 
-  if (deductionReasons.length > 0) {
+  const charged = (subCriteria || []).filter((c) => c.deducted > 0);
+  if (charged.length > 0 && deductionReasons.length > 0) {
+    // Grouped by rubric sub-criterion: "Scientific Voice & Originality (0/2, -2):" then its deductions
+    lines.push('Point Deductions:');
+    for (const c of charged) {
+      lines.push(`${subCriterionLabel(c)}:`);
+      for (const r of c.reasons) {
+        const ptsTag = r.points ? ` (-${r.points} pt${r.points === 1 ? '' : 's'})` : '';
+        lines.push(`- ${sanitizeParagraphTerms(r.category || 'Deduction')}${ptsTag}: ${sanitizeParagraphTerms(r.explanation || '')}`);
+      }
+      if (c.capped) lines.push(`- (Capped at this criterion's ${c.maxPoints} pts.)`);
+    }
+  } else if (deductionReasons.length > 0) {
     lines.push('Point Deductions:');
     for (const r of deductionReasons) {
       const ptsTag = r.points ? ` (-${r.points} pt${r.points === 1 ? '' : 's'})` : '';
@@ -142,7 +156,7 @@ function distributeCappedSectionReasons(
 
   const groups = new Map();
   for (const item of items) {
-    const secId = inferRubricSectionId(item.location || item.section, fallbackSectionId);
+    const secId = item.sectionId && item.sectionId !== 'header' ? item.sectionId : inferRubricSectionId(item.location || item.section, fallbackSectionId);
     if (!groups.has(secId)) groups.set(secId, { secId, items: [], weight: 0 });
     const g = groups.get(secId);
     g.items.push(item);
@@ -268,6 +282,7 @@ function suggestRefCorrection(ref, message) {
   }
   if (/Uses "et al\."/i.test(message)) return 'List all authors (Last, F.M., ...) instead of "et al." in the bibliography.';
   if (/First name spelled out/i.test(message)) return 'Use initials after each surname (e.g., Last, F.M.).';
+  if (/initials-first/i.test(message)) return 'Write every author surname first: Last, F.M., Last, F.M., and Last, F.M.';
   if (/Title Case/i.test(message)) return 'Convert article title to Sentence case (capitalize only first word, subtitle first word, proper nouns, and acronyms).';
   if (/Species epithet capitalized|Capitalized species epithet/i.test(message)) return 'Lowercase the species epithet in Latin binomials (e.g., *Vibrio harveyi*, not *Vibrio Harveyi*).';
   if (/unabbreviated word|Mixes unabbreviated/i.test(message)) return 'Use a consistent journal-title convention across all bibliography entries (all abbreviated per Pechenik or all full titles).';
@@ -580,7 +595,7 @@ export function computeDeterministicBaseline(
   }
 
   // --- Category 1 (Deterministic): Contextual Word-Span Originality vs. Fetched Abstracts ---
-  const abstractOverlapFindings = scanAbstractWordSpans(
+  const sourceAbstractFindings = scanAbstractWordSpans(
     layer1.split.manuscriptParagraphs || [],
     layer1.sectionCheck.paragraphSections || {},
     layer1.quotes || {},
@@ -588,6 +603,21 @@ export function computeDeterministicBaseline(
     verifications || {},
     config,
   );
+  // A Turnitin similarity report shows its own matches: judge them by the same 10-word floor
+  const turnitinFindings = scanTurnitinMatches(
+    layer1.split.manuscriptParagraphs || [],
+    layer1.sectionCheck.paragraphSections || {},
+    layer1.quotes || {},
+    paper.metadata?.turnitinMatches || [],
+    config,
+  );
+  // The same spot found both ways counts once
+  const abstractOverlapFindings = [
+    ...turnitinFindings,
+    ...sourceAbstractFindings.filter(
+      (f) => !turnitinFindings.some((t) => t.paragraphIndex === f.paragraphIndex && f.startOffset < t.endOffset && f.endOffset > t.startOffset),
+    ),
+  ];
   if (abstractOverlapFindings.length > 0) {
     const sectionVoiceBudget = std.originality.sectionVoiceCaps;
     const sectionUsed = {};
@@ -605,18 +635,28 @@ export function computeDeterministicBaseline(
       sectionItems[secId].push({ ...f, applied });
 
       const label = f.severity === 'verbatim' ? 'Verbatim copying' : 'Patchwriting';
+      const matchedWhere = f.source === 'turnitin' ? `highlighted as ${f.sourceLabel}` : `matching ${f.sourceLabel} abstract`;
       addError('academic_integrity', {
         location: `${f.section} (Paragraph ${f.paragraphIndex + 1})`,
         original: `"${f.passage}"`,
-        explanation: `${label} (${f.nonTechnicalWords} consecutive non-technical words matching ${f.sourceLabel} abstract; excludes technical/statistical terms and Scripture).${applied < f.deduction ? ' (Capped at section Voice & Originality maximum.)' : ''}`,
+        explanation: f.flagOnly
+          ? `Flag for paraphrase review (0 pts): ${f.nonTechnicalWords} non-technical words ${matchedWhere} (10–14-word patchwriting range).`
+          : `${label} (${f.nonTechnicalWords} consecutive non-technical words ${matchedWhere}; excludes technical/statistical terms and Scripture).${applied < f.deduction ? ' (Capped at section Voice & Originality maximum.)' : ''}`,
         correction: 'Rewrite the idea completely in original scientific prose and cite the source without reproducing source phrasing.',
         deduction: applied,
+        isTip: Boolean(f.flagOnly),
       });
+      if (f.flagOnly) {
+        addSectionTip(
+          inferRubricSectionId(f.section, 'body'),
+          `Paragraph ${f.paragraphIndex + 1}: ${f.nonTechnicalWords} words match ${f.sourceLabel} ("${f.passage.slice(0, 70)}${f.passage.length > 70 ? '…' : ''}") — reword in your own phrasing (0 pts, paraphrase review).`,
+        );
+      }
     }
 
     if (totalIntegrityPts > 0) {
       const verbatimCount = abstractOverlapFindings.filter((f) => f.severity === 'verbatim').length;
-      const patchCount = abstractOverlapFindings.filter((f) => f.severity === 'patchwriting').length;
+      const patchCount = abstractOverlapFindings.filter((f) => f.severity === 'patchwriting' && !f.flagOnly).length;
       addSummaryDeduction(
         'academic_integrity',
         totalIntegrityPts,
@@ -631,12 +671,18 @@ export function computeDeterministicBaseline(
       for (const [secId, items] of Object.entries(sectionItems)) {
         const secPts = sectionUsed[secId] || 0;
         if (secPts <= 0) continue;
-        const maxWords = Math.max(...items.map((x) => x.nonTechnicalWords));
+        const charged = items.filter((x) => x.applied > 0);
+        const maxWords = Math.max(...charged.map((x) => x.nonTechnicalWords));
+        const turnitinItems = charged.filter((x) => x.source === 'turnitin');
         addSectionReason(
           secId,
           'Originality / copying',
           secPts,
-          `${items.length} unquoted span(s) matching source abstract (up to ${maxWords} consecutive non-technical words).`,
+          turnitinItems.length === charged.length
+            ? turnitinItems
+                .map((x) => `${x.nonTechnicalWords} words copied without quotation marks (Turnitin match #${x.matchNumber}: "${x.passage.slice(0, 60)}…")`)
+                .join(' · ') + '.'
+            : `${charged.length} unquoted span(s) matching source text (up to ${maxWords} consecutive non-technical words).`,
         );
       }
     }
@@ -771,8 +817,15 @@ export function computeDeterministicBaseline(
     );
   }
 
-  let bodyCitationPtsUsed = 0;
+  // Each citation error counts in the section where it appears (a misplaced period in the Introduction is an
+  // Introduction mechanics deduction); repeats of one mistake still count once across the paper.
   const inTextCap = std.pechenik.inTextCap ?? 4;
+  const citationBySection = {};
+  const chargeCitation = (secId, pts, err) => {
+    if (!citationBySection[secId]) citationBySection[secId] = { pts: 0, errors: [], yearMismatches: [] };
+    citationBySection[secId].pts = roundHalf(citationBySection[secId].pts + pts);
+    if (err) citationBySection[secId].errors.push(err);
+  };
   if (layer2.inTextErrors.length > 0) {
     const inTextCharges = chargeRepeatsOnce(layer2.inTextErrors, inTextErrorKind, {
       'no comma before year': std.pechenik.missingCommaBeforeYearCap ?? 0.5,
@@ -785,19 +838,12 @@ export function computeDeterministicBaseline(
         correction: suggestInTextCorrection(err),
         deduction: inTextCharges.perError[i].deduction,
       });
+      chargeCitation(inferRubricSectionId(err.section, 'body'), inTextCharges.perError[i].deduction, err);
     });
-    const inTextPts = Math.min(inTextCap, roundHalf(inTextCharges.total));
-    bodyCitationPtsUsed = inTextPts;
     addSummaryDeduction(
       'pechenik_intext',
-      inTextPts,
+      Math.min(inTextCap, roundHalf(inTextCharges.total)),
       `${layer2.inTextErrors.length} in-text Pechenik formatting/placement error(s)${inTextCharges.repeatedKinds > 0 ? `; ${inTextCharges.repeatedKinds} repeated mistake(s) counted once` : ''}.`,
-    );
-    addSectionReason(
-      'body',
-      'In-text citations',
-      inTextPts,
-      describeInTextErrors(layer2.inTextErrors, suggestInTextCorrection),
     );
   }
 
@@ -816,7 +862,11 @@ export function computeDeterministicBaseline(
       uniqueYearMismatches.length >= 2
         ? (std.pechenik.yearMismatchSystemicCap ?? 1.0)
         : (std.pechenik.yearMismatchIsolatedDeduction ?? 0.5);
-    const appliedYmPts = roundHalf(Math.min(rawYmPts, Math.max(0, inTextCap - bodyCitationPtsUsed)));
+    const ymSection = inferRubricSectionId(uniqueYearMismatches[0].citation.section, 'body');
+    const usedInSection = citationBySection[ymSection]?.pts || 0;
+    const appliedYmPts = roundHalf(
+      ymSection === 'body' ? Math.min(rawYmPts, Math.max(0, inTextCap - usedInSection)) : rawYmPts,
+    );
     uniqueYearMismatches.forEach(({ citation: cit, reference: ref }, idx) => {
       addError('pechenik_intext', {
         location: `${cit.section} (Paragraph ${cit.paragraphIndex + 1})`,
@@ -836,8 +886,22 @@ export function computeDeterministicBaseline(
         appliedYmPts,
         `${uniqueYearMismatches.length} in-text vs. bibliography year mismatch(es) (${rawYmPts >= 1 ? `-${rawYmPts.toFixed(1)} systemic` : `-${rawYmPts} isolated`}).`,
       );
-      addSectionReason('body', 'Citation year mismatch', appliedYmPts, `${ymListNote}.`);
+      chargeCitation(ymSection, 0);
+      citationBySection[ymSection].yearMismatch = { pts: appliedYmPts, note: `${ymListNote}.` };
     }
+  }
+
+  for (const [secId, entry] of Object.entries(citationBySection)) {
+    const pts = secId === 'body' ? Math.min(inTextCap, entry.pts) : entry.pts;
+    if (pts > 0 && entry.errors.length > 0) {
+      addSectionReason(
+        secId,
+        secId === 'body' ? 'In-text citations' : 'Citation punctuation & placement',
+        pts,
+        describeInTextErrors(entry.errors, suggestInTextCorrection),
+      );
+    }
+    if (entry.yearMismatch) addSectionReason(secId, 'Citation year mismatch', entry.yearMismatch.pts, entry.yearMismatch.note);
   }
 
   // --- Category 4: Pechenik Bibliography Formatting Errors (6b, cap -6) ---
@@ -1000,10 +1064,19 @@ export function computeDeterministicBaseline(
     });
   }
 
+  // Bibliography 6a (Source Count & Type, 8 pts): every 6a deduction draws on one 8-point budget
+  let bib6aBudget = std.pechenik.sourceCountTypeCap ?? 8;
+  const take6a = (pts) => {
+    const taken = roundHalf(Math.min(pts, Math.max(0, bib6aBudget)));
+    bib6aBudget = roundHalf(bib6aBudget - taken);
+    return taken;
+  };
+  const capNote6a = (asked, taken) => (taken < asked ? ` (-${taken} applied: Source Count & Type is capped at ${std.pechenik.sourceCountTypeCap ?? 8} pts.)` : '');
+
   const unusedMissingPts =
     errorsByCategory.missing_duplicate_unused_refs.reduce((sum, e) => sum + (e.deduction || 0), 0);
   if (unusedMissingPts > 0) {
-    const cappedUnusedPts = Math.min(std.pechenik.unusedMissingDuplicateCap ?? 8, unusedMissingPts);
+    const cappedUnusedPts = take6a(Math.min(std.pechenik.unusedMissingDuplicateCap ?? 8, unusedMissingPts));
     addSummaryDeduction(
       'unused_missing_refs',
       cappedUnusedPts,
@@ -1100,7 +1173,8 @@ export function computeDeterministicBaseline(
     outOfDateCount * oldPtsEach +
     nonPeerCount * nonPeerPtsEach;
   if (authPts > 0) {
-    const cappedAuthPts = Math.min(std.pechenik.sourceAuthenticityCap ?? 8, authPts);
+    const askedAuthPts = Math.min(std.pechenik.sourceAuthenticityCap ?? 8, authPts);
+    const cappedAuthPts = take6a(askedAuthPts);
     const summaryNote =
       [
         fabricatedCount ? `${fabricatedCount} fabricated (-${fabPtsEach} each)` : '',
@@ -1125,9 +1199,10 @@ export function computeDeterministicBaseline(
       correction: `Include and cite at least ${config.minSources} verified peer-reviewed articles published since ${cutoffYear}.`,
       deduction: pts,
     });
-    const note = `${eligiblePeerReviewedCited} of ${config.minSources} required eligible peer-reviewed sources.`;
-    addSummaryDeduction('min_peer_sources', pts, note);
-    addSectionReason('bibliography', 'Source minimum', pts, note);
+    const taken = take6a(pts);
+    const note = `${eligiblePeerReviewedCited} of ${config.minSources} required eligible peer-reviewed sources.${capNote6a(pts, taken)}`;
+    addSummaryDeduction('min_peer_sources', taken, note);
+    addSectionReason('bibliography', 'Source minimum', taken, note);
   }
 
   // Highlight colors that can't be matched to primary/review leave the primary count to the instructor
@@ -1140,9 +1215,10 @@ export function computeDeterministicBaseline(
       correction: `Cite at least ${config.minPrimary} eligible primary research studies.`,
       deduction: 2,
     });
-    const note = `${eligiblePrimaryCited} of ${config.minPrimary} required primary research articles.`;
-    addSummaryDeduction('min_primary_sources', 2, note);
-    addSectionReason('bibliography', 'Primary research minimum', 2, note);
+    const taken = take6a(2);
+    const note = `${eligiblePrimaryCited} of ${config.minPrimary} required primary research articles.${capNote6a(2, taken)}`;
+    addSummaryDeduction('min_primary_sources', taken, note);
+    addSectionReason('bibliography', 'Primary research minimum', taken, note);
   }
 
   // --- Categories 8, 9, 10: Spelling/Typos, Acronyms, Internal Writing & Formatting Consistency ---
@@ -1244,7 +1320,8 @@ export function computeDeterministicBaseline(
   const buildSectionStrengths = (secId) => {
     const st = sectionStats[secId];
     const reasons = sectionReasonMap[secId] || [];
-    const hasQuoteIssue = reasons.some((r) => /quote/i.test(r.category));
+    // Quotes or copied wording (a Turnitin match or a source-abstract overlap) both rule out "own words"
+    const hasQuoteIssue = reasons.some((r) => /quote|originality|copying/i.test(r.category));
     const hasProofIssue = reasons.some((r) => /spelling|acronym|consistency/i.test(r.category));
     const cleanNote = !hasQuoteIssue && !hasProofIssue
       ? 'Own words throughout; no typos or acronym slips found.'
@@ -1355,7 +1432,9 @@ export function computeDeterministicBaseline(
   const rubricScores = BIOS200_RUBRIC.map((sec) => {
     const reasons = sectionReasonMap[sec.id] || [];
     const rawDeducted = roundHalf(reasons.reduce((sum, r) => sum + r.points, 0));
-    const deducted = Math.min(sec.maxPoints, rawDeducted);
+    // Each rubric sub-criterion loses at most its own points
+    const subCriteria = buildSubCriteria(sec.id, reasons);
+    const deducted = Math.min(sec.maxPoints, roundHalf(subCriteria.reduce((sum, c) => sum + c.deducted, 0)));
     const earned = roundHalf(Math.max(0, sec.maxPoints - deducted));
     const missingPoints = roundHalf(Math.max(0, sec.maxPoints - earned));
     const strengths = buildSectionStrengths(sec.id);
@@ -1372,6 +1451,7 @@ export function computeDeterministicBaseline(
       deductionReasons: reasons,
       coachingTips,
       rationale,
+      subCriteria,
     });
 
     return {
@@ -1381,7 +1461,8 @@ export function computeDeterministicBaseline(
       earnedPoints: earned,
       missingPoints,
       rawDeductedPoints: rawDeducted,
-      wasCapped: rawDeducted > sec.maxPoints,
+      wasCapped: rawDeducted > deducted,
+      subCriteria,
       strengths,
       deductionReasons: reasons,
       coachingTips,
@@ -1465,11 +1546,18 @@ export function computeDeterministicBaseline(
     deductionBreakdown,
     academicIntegrityFindings: [
       ...abstractOverlapFindings.map((f) => ({
-        type: f.severity === 'verbatim' ? `Confirmed Copying (${std.originality.verbatimMinWords}+ non-technical words)` : `Insufficient Paraphrasing / Patchwriting (${std.originality.patchwritingMinWords}–${std.originality.patchwritingMaxWords} words)`,
+        type: f.severity === 'verbatim'
+          ? `Confirmed Copying (${std.originality.verbatimMinWords}+ non-technical words)`
+          : f.flagOnly
+            ? `Paraphrase Review Flag (${std.originality.patchwritingMinWords}–${std.originality.patchwritingMaxWords} words, 0 pts)`
+            : `Insufficient Paraphrasing / Patchwriting (${std.originality.patchwritingMinWords}–${std.originality.patchwritingMaxWords} words)`,
         passage: f.passage,
         source: f.sourceLabel,
         section: f.section,
-        explanation: `${f.nonTechnicalWords} consecutive non-technical words match the fetched abstract of ${f.sourceLabel} (after excluding bibliographies, Scripture quotes, and technical/statistical boilerplate).`,
+        explanation:
+          f.source === 'turnitin'
+            ? `${f.nonTechnicalWords} non-technical words highlighted by Turnitin (${f.sourceLabel}), after excluding the bibliography, Scripture, citations, and technical/statistical terms.`
+            : `${f.nonTechnicalWords} consecutive non-technical words match the fetched abstract of ${f.sourceLabel} (after excluding bibliographies, Scripture quotes, and technical/statistical boilerplate).`,
       })),
       ...layer1.quotes.scientificQuotes.map((q) => ({
         type: 'Scientific Direct Quote',
@@ -1823,6 +1911,8 @@ export function normalizeGeminiResponse(rawJson, baseline) {
     const baseTips = Array.isArray(baseSec?.coachingTips) ? baseSec.coachingTips : [];
     const coachingTips = [...new Set([...gemTips, ...baseTips])];
     const rationale = sanitizeParagraphTerms(match?.rationale || '');
+    // Gemini sets the section score; the sub-criteria only show where its deductions fall
+    const subCriteria = buildSubCriteria(sec.id, deductionReasons);
     const canvasFeedback = formatSectionCanvasFeedback({
       sectionTitle: sec.title,
       earnedPoints: earned,
@@ -1831,6 +1921,7 @@ export function normalizeGeminiResponse(rawJson, baseline) {
       deductionReasons,
       coachingTips,
       rationale,
+      subCriteria,
     });
 
     return {
@@ -1841,6 +1932,7 @@ export function normalizeGeminiResponse(rawJson, baseline) {
       missingPoints,
       rawDeductedPoints: missingPoints,
       wasCapped: false,
+      subCriteria,
       strengths,
       deductionReasons,
       coachingTips,

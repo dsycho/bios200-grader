@@ -545,11 +545,12 @@ test('Section summaries: needs-work lines are grouped with an example; good line
   );
   const scores = baseline().rubricScores;
   const reason = (sec, cat) => scores.find((s) => s.sectionId === sec).deductionReasons.find((r) => r.category === cat);
+  // These paragraphs sit under the Introduction heading, so their citation errors count there
   assert.equal(
-    reason('body', 'In-text citations').explanation,
+    reason('introduction', 'Citation punctuation & placement').explanation,
     "6 errors: no year ×3 · after the sentence's period ×3; repeats count once. e.g., (Atieh et al) → (Atieh et al., 2024)",
   );
-  assert.equal(reason('body', 'In-text citations').points, 2, 'Two repeated mistakes, -1 each');
+  assert.equal(reason('introduction', 'Citation punctuation & placement').points, 2, 'Two repeated mistakes, -1 each');
   assert.equal(
     reason('bibliography', 'Unused / missing / duplicate refs').explanation,
     '"Jahan-Milhan" in text vs. "Jahan-Mihan" listed · never cited: Su (2019).',
