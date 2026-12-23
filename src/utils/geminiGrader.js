@@ -8,7 +8,13 @@
  * - Strictly omits deprecated `temperature`, `top_p`, and `top_k` parameters in Gemini API requests.
  */
 
-import { BIOS200_RUBRIC, TOTAL_RUBRIC_POINTS, getLetterGrade } from '../data/rubric.js';
+import {
+  BIOS200_RUBRIC,
+  TOTAL_RUBRIC_POINTS,
+  getLetterGrade,
+  resolveGradingStandard,
+  sanitizeParagraphTerms,
+} from '../data/rubric.js';
 import { VERIFICATION_STATUS } from './sourceVerifier.js';
 import { SCRIPTURE_BOOK_REGEX, scanAbstractWordSpans } from './complianceAndForensics.js';
 import { scanProveLanguage } from './writingConsistency.js';
@@ -61,6 +67,54 @@ export const DEDUCTION_SUMMARY_ROWS = [
 
 function roundHalf(n) {
   return Math.round(n * 2) / 2;
+}
+
+export function formatSectionCanvasFeedback({
+  sectionTitle,
+  earnedPoints,
+  maxPoints,
+  strengths = [],
+  deductionReasons = [],
+  coachingTips = [],
+  rationale = '',
+}) {
+  const deducted = roundHalf(Math.max(0, maxPoints - earnedPoints));
+  const lines = [`${sectionTitle} (${earnedPoints} / ${maxPoints})`];
+
+  const cleanStrengths = strengths.map((s) => sanitizeParagraphTerms(String(s || '').trim())).filter(Boolean);
+  if (cleanStrengths.length > 0) {
+    lines.push(`Strengths: ${cleanStrengths.join(' ')}`);
+  }
+
+  if (deductionReasons.length > 0) {
+    lines.push('Point Deductions:');
+    for (const r of deductionReasons) {
+      const ptsTag = r.points ? ` (-${r.points} pt${r.points === 1 ? '' : 's'})` : '';
+      lines.push(`- ${sanitizeParagraphTerms(r.category || 'Deduction')}${ptsTag}: ${sanitizeParagraphTerms(r.explanation || '')}`);
+    }
+  } else if (deducted > 0) {
+    lines.push(`Point Deductions: -${deducted} pt${deducted === 1 ? '' : 's'}${rationale ? ` — ${sanitizeParagraphTerms(rationale)}` : ''}`);
+  } else {
+    lines.push('Point Deductions: None (0 pts deducted).');
+  }
+
+  const cleanTips = coachingTips.map((t) => sanitizeParagraphTerms(String(t || '').trim())).filter(Boolean);
+  if (cleanTips.length > 0) {
+    lines.push('No-Penalty Coaching Tips (0 pts):');
+    for (const tip of cleanTips) {
+      lines.push(`- ${tip}`);
+    }
+  } else {
+    lines.push('No-Penalty Coaching Tips (0 pts): None.');
+  }
+
+  return sanitizeParagraphTerms(lines.join('\n'));
+}
+
+export function buildAllSectionsCanvasFeedback(rubricScores, totalScore, percentage, letterGrade) {
+  const header = `Overall Score: ${totalScore} / ${TOTAL_RUBRIC_POINTS} (${percentage}% — ${letterGrade})`;
+  const blocks = rubricScores.map((sec) => sec.canvasFeedback || formatSectionCanvasFeedback(sec));
+  return sanitizeParagraphTerms([header, '', ...blocks].join('\n\n'));
 }
 
 function inferRubricSectionId(locationOrSection, fallback = 'body') {
@@ -240,6 +294,7 @@ export function computeDeterministicBaseline(
   config,
   writingConsistency = null,
 ) {
+  const std = resolveGradingStandard(config);
   const wc = writingConsistency || {
     spellingErrors: [],
     acronymErrors: [],
@@ -293,6 +348,23 @@ export function computeDeterministicBaseline(
     const target = sectionReasonMap[sectionId] ? sectionId : 'body';
     if (pts <= 0 || !explanation) return;
     sectionReasonMap[target].push({ category, points: pts, explanation });
+  };
+
+  const sectionCoachingTips = {
+    abstract: [],
+    introduction: [],
+    body: [],
+    discussion: [],
+    faith_science: [],
+    bibliography: [],
+  };
+  const addSectionTip = (sectionId, tipText) => {
+    const clean = sanitizeParagraphTerms(String(tipText || '').replace(/^Tip\s*\(0\s*pts(?:,\s*waived)?\)\s*:\s*/i, '').trim());
+    if (!clean) return;
+    const target = sectionCoachingTips[sectionId] ? sectionId : 'body';
+    if (!sectionCoachingTips[target].includes(clean)) {
+      sectionCoachingTips[target].push(clean);
+    }
   };
 
   // Compute per-section paragraph & word counts for concrete "Good" summaries
@@ -374,13 +446,15 @@ export function computeDeterministicBaseline(
     layer2.crossCheck.trulyOrphanCitations ??
     layer2.crossCheck.orphanCitations.filter((c) => !pairedCiteIds.has(c.id));
 
-  // --- Evaluate Source Eligibility strictly per Section 4 & locked recency rules ---
-  // Borderline >10-year sources (e.g., 1 year past cutoff, like 2016 papers in late 2026 / 2015 in 2026)
-  // receive 0 pts (comment-only tip) and STILL count toward the 10-source minimum.
+  // --- Evaluate Source Eligibility strictly per locked runtime standard ---
   const currentYear = new Date().getFullYear();
   const cutoffYear = currentYear - config.recencyYears;
-  const isBorderlineRecencyYear = (yr) => Boolean(yr && yr === cutoffYear - 1);
-  const isClearlyOutOfDateYear = (yr) => Boolean(yr && yr < cutoffYear - 1);
+  const borderlineGrace = std.waivers.borderlineRecencySources
+    ? (std.pechenik.borderlineRecencyGraceYears ?? 1)
+    : 0;
+  const isBorderlineRecencyYear = (yr) =>
+    Boolean(borderlineGrace > 0 && yr && yr < cutoffYear && yr >= cutoffYear - borderlineGrace);
+  const isClearlyOutOfDateYear = (yr) => Boolean(yr && yr < cutoffYear - borderlineGrace);
   const hasRunVerification = Object.keys(verifications || {}).length > 0;
 
   let verifiedCount = 0;
@@ -398,7 +472,7 @@ export function computeDeterministicBaseline(
     if (v) {
       if (v.status === VERIFICATION_STATUS.VERIFIED) verifiedCount += 1;
       else if (v.status === VERIFICATION_STATUS.OUT_OF_DATE) {
-        if (v.isBorderlineRecency || isBorderlineRecencyYear(effYear)) {
+        if (std.waivers.borderlineRecencySources && (v.isBorderlineRecency || isBorderlineRecencyYear(effYear))) {
           borderlineOutOfDateCount += 1;
         } else {
           outOfDateCount += 1;
@@ -417,18 +491,24 @@ export function computeDeterministicBaseline(
   const isRefEligibleAndCited = (r) => {
     if (r.isNonPeerReviewedUrl || r.isDuplicateDoi) return false;
     const citedCount = layer2.crossCheck.refUsageCounts[r.id] || 0;
-    const citedViaPair = yearMismatchRefIds.has(r.id) || authorTypoRefIds.has(r.id);
+    const citedViaPair =
+      (std.pechenik.antiDoubleCountingYearMismatch && yearMismatchRefIds.has(r.id)) ||
+      (std.pechenik.antiDoubleCountingAuthorTypo && authorTypoRefIds.has(r.id));
     if (citedCount === 0 && !citedViaPair) return false;
     const v = verifications?.[r.id];
     const effYear = v?.verifiedRecord?.year || r.year;
     if (hasRunVerification) {
       if (v?.status === VERIFICATION_STATUS.VERIFIED) return true;
-      if (v?.status === VERIFICATION_STATUS.OUT_OF_DATE && (v.isBorderlineRecency || isBorderlineRecencyYear(effYear))) {
+      if (
+        v?.status === VERIFICATION_STATUS.OUT_OF_DATE &&
+        std.waivers.borderlineRecencySources &&
+        (v.isBorderlineRecency || isBorderlineRecencyYear(effYear))
+      ) {
         return true;
       }
       return false;
     }
-    return !effYear || effYear >= cutoffYear - 1;
+    return !effYear || effYear >= cutoffYear - borderlineGrace;
   };
 
   const eligibleRefs = refs.filter(isRefEligibleAndCited);
@@ -477,7 +557,8 @@ export function computeDeterministicBaseline(
 
   if (!layer1.wordCountMeetsMin) {
     const deficit = layer1.wordCountDeficit;
-    const pts = deficit >= 500 ? 6 : deficit >= 250 ? 4 : 2;
+    const tier = std.scientificVoice.shortWordCountTiers.find((t) => deficit <= t.maxDeficit);
+    const pts = Math.min(std.scientificVoice.shortWordCountCap, tier ? tier.deduction : 6);
     addError('missing_requirements', {
       location: 'Manuscript Word Count',
       original: `${layer1.split.manuscriptWordCount.toLocaleString()} words (excl. bibliography)`,
@@ -499,18 +580,16 @@ export function computeDeterministicBaseline(
   }
 
   // --- Category 1 (Deterministic): Contextual Word-Span Originality vs. Fetched Abstracts ---
-  // Excludes bibliographies, permitted Scripture quotes, already-flagged scientific quotes, technical/statistical terms, and generic boilerplate.
-  // <10 consecutive non-technical words = 0 pts; 10–14 (patchwriting) = -0.5; 15+ (verbatim) = 0/2 Voice & Originality (or -2.0 in Body).
   const abstractOverlapFindings = scanAbstractWordSpans(
     layer1.split.manuscriptParagraphs || [],
     layer1.sectionCheck.paragraphSections || {},
     layer1.quotes || {},
     refs,
     verifications || {},
+    config,
   );
   if (abstractOverlapFindings.length > 0) {
-    // Cap per section at that section's Scientific Voice & Originality criterion max (4 in Body, 2 elsewhere)
-    const sectionVoiceBudget = { abstract: 2, introduction: 2, body: 4, discussion: 2, faith_science: 2 };
+    const sectionVoiceBudget = std.originality.sectionVoiceCaps;
     const sectionUsed = {};
     const sectionItems = {};
     let totalIntegrityPts = 0;
@@ -542,8 +621,8 @@ export function computeDeterministicBaseline(
         'academic_integrity',
         totalIntegrityPts,
         [
-          verbatimCount ? `${verbatimCount} verbatim copied span(s) (15+ non-technical words)` : '',
-          patchCount ? `${patchCount} patchwriting span(s) (10–14 non-technical words)` : '',
+          verbatimCount ? `${verbatimCount} verbatim copied span(s) (${std.originality.verbatimMinWords}+ non-technical words)` : '',
+          patchCount ? `${patchCount} patchwriting span(s) (${std.originality.patchwritingMinWords}–${std.originality.patchwritingMaxWords} non-technical words)` : '',
         ]
           .filter(Boolean)
           .join(', ') + '.',
@@ -564,11 +643,16 @@ export function computeDeterministicBaseline(
   }
 
   // --- Category 2: Scientific Quotations (Biblical quotes permitted in Faith & Science!) ---
-  // Locked standard: -0.5 for 1 quoted source, -1.0 flat for 2+ distinct quoted sources, -2.0 for extended/disruptive block quotes
   if (layer1.quotes.scientificQuotes.length > 0) {
     const sciQuotes = layer1.quotes.scientificQuotes;
+    const blockMinWords = std.scientificVoice.directQuoteBlockMinWords ?? 40;
+    const blockMinSentences = std.scientificVoice.directQuoteBlockMinSentences ?? 3;
+    const singleQuotePts = std.scientificVoice.directQuoteSingleSource ?? 0.5;
+    const multiQuoteCap = std.scientificVoice.directQuoteMultiSourceCap ?? 1.0;
+    const blockQuotePts = std.scientificVoice.directQuoteBlockDeduction ?? 2.0;
+
     const isExtendedBlockQuote = (q) =>
-      (q.wordCount || 0) >= 40 || (q.innerText && (q.innerText.match(/[.!?]+/g) || []).length >= 3);
+      (q.wordCount || 0) >= blockMinWords || (q.innerText && (q.innerText.match(/[.!?]+/g) || []).length >= blockMinSentences);
     const quoteSourceKey = (q) =>
       q.associatedSource
         ? q.associatedSource.toLowerCase().replace(/\s+/g, ' ').trim()
@@ -576,7 +660,11 @@ export function computeDeterministicBaseline(
 
     const hasBlockQuote = sciQuotes.some(isExtendedBlockQuote);
     const distinctSourceKeys = [...new Set(sciQuotes.map(quoteSourceKey))];
-    const quotePts = hasBlockQuote ? 2.0 : distinctSourceKeys.length >= 2 ? 1.0 : 0.5;
+    const quotePts = hasBlockQuote
+      ? blockQuotePts
+      : distinctSourceKeys.length >= 2
+        ? multiQuoteCap
+        : singleQuotePts;
 
     let chargedBlock = false;
     const chargedSources = new Set();
@@ -590,25 +678,25 @@ export function computeDeterministicBaseline(
 
       if (hasBlockQuote) {
         if (isBlock && !chargedBlock) {
-          rowDeduction = 2.0;
+          rowDeduction = blockQuotePts;
           chargedBlock = true;
           remainingBudget = 0;
-          capNote = ' (Extended/disruptive block quote: -2.0 cap.)';
+          capNote = ` (Extended/disruptive block quote: -${blockQuotePts.toFixed(1)} cap.)`;
         } else {
-          capNote = ' (Included in -2.0 extended block quote cap.)';
+          capNote = ` (Included in -${blockQuotePts.toFixed(1)} extended block quote cap.)`;
         }
-      } else if (!chargedSources.has(key) && remainingBudget >= 0.5) {
-        rowDeduction = 0.5;
+      } else if (!chargedSources.has(key) && remainingBudget >= singleQuotePts) {
+        rowDeduction = singleQuotePts;
         chargedSources.add(key);
-        remainingBudget = roundHalf(remainingBudget - 0.5);
+        remainingBudget = roundHalf(remainingBudget - singleQuotePts);
         if (distinctSourceKeys.length >= 2 && chargedSources.size === 2) {
-          capNote = ` (${distinctSourceKeys.length} distinct quoted sources; flat -1.0 cap.)`;
+          capNote = ` (${distinctSourceKeys.length} distinct quoted sources; flat -${multiQuoteCap.toFixed(1)} cap.)`;
         }
       } else {
         capNote =
           distinctSourceKeys.length >= 2
-            ? ' (Counted in flat -1.0 cap for 2+ distinct quoted sources.)'
-            : ' (Same quoted source; counted once at -0.5.)';
+            ? ` (Counted in flat -${multiQuoteCap.toFixed(1)} cap for 2+ distinct quoted sources.)`
+            : ` (Same quoted source; counted once at -${singleQuotePts}.)`;
       }
 
       addError('scientific_quotations', {
@@ -621,12 +709,12 @@ export function computeDeterministicBaseline(
     }
 
     const quoteSummaryNote = hasBlockQuote
-      ? `Extended/disruptive scientific block quotation (${sciQuotes.length} quote(s); -2.0).`
-      : `${sciQuotes.length} direct scientific quotation(s) across ${distinctSourceKeys.length} distinct source(s) (${distinctSourceKeys.length >= 2 ? '-1.0 flat' : '-0.5'}).`;
+      ? `Extended/disruptive scientific block quotation (${sciQuotes.length} quote(s); -${blockQuotePts.toFixed(1)}).`
+      : `${sciQuotes.length} direct scientific quotation(s) across ${distinctSourceKeys.length} distinct source(s) (${distinctSourceKeys.length >= 2 ? `-${multiQuoteCap.toFixed(1)} flat` : `-${singleQuotePts}`}).`;
 
     addSummaryDeduction('scientific_quotations', quotePts, quoteSummaryNote);
     distributeCappedSectionReasons(
-      sciQuotes.map((q) => ({ ...q, deduction: 0.5 })),
+      sciQuotes.map((q) => ({ ...q, deduction: singleQuotePts })),
       quotePts,
       'Scientific direct quotes',
       'body',
@@ -639,17 +727,19 @@ export function computeDeterministicBaseline(
   }
 
   // --- Category 7 (Deterministic): "prove" / "proved" / "proven" rule (single paper-wide cap) ---
-  // -0.5 for 1 occurrence, -1.0 flat for 2+ occurrences across all prose sections (never double-deduct across sections)
   if (proveFindings.length > 0) {
-    const provePts = proveFindings.length >= 2 ? 1.0 : 0.5;
+    const proveSingle = std.scientificVoice.proveSingleDeduction ?? 0.5;
+    const proveCap = std.scientificVoice.proveSystemicCap ?? 1.0;
+    const provePts = proveFindings.length >= 2 ? proveCap : proveSingle;
     proveFindings.forEach((f, idx) => {
+      const passageSnippet = f.excerpt || f.snippet || '';
       addError('scientific_accuracy', {
         location: f.location,
-        original: `"${f.word}" — ${f.excerpt}`,
+        original: passageSnippet ? `"${f.word}" — ${passageSnippet}` : `"${f.word}"`,
         explanation:
           idx === 0
-            ? `Overstated certainty ("${f.word}") — scientific evidence supports, demonstrates, or suggests hypotheses rather than "proving" them.${proveFindings.length >= 2 ? ` (${proveFindings.length} occurrences across paper; single -1.0 paper-wide cap.)` : ''}`
-            : `Overstated certainty ("${f.word}") (Repeat; already counted in -1.0 paper-wide cap.)`,
+            ? `Overstated certainty ("${f.word}") — scientific evidence supports, demonstrates, or suggests hypotheses rather than "proving" them.${proveFindings.length >= 2 ? ` (${proveFindings.length} occurrences across paper; single -${proveCap.toFixed(1)} paper-wide cap.)` : ''}`
+            : `Overstated certainty ("${f.word}") (Repeat; already counted in -${proveCap.toFixed(1)} paper-wide cap.)`,
         correction: 'Replace with hedged scientific wording such as "supports," "suggests," "indicates," or "demonstrates."',
         deduction: idx === 0 ? provePts : 0,
       });
@@ -672,12 +762,20 @@ export function computeDeterministicBaseline(
   }
 
   // --- Category 3: Pechenik In-Text Citation Errors + Year Mismatches (Body Citation Mechanics) ---
+  // End-of-block / clumped citations inside cited blocks are waived (0 pts coaching tips only)
+  for (const clumped of layer2.clumpedParagraphs || []) {
+    const secId = inferRubricSectionId(clumped.section, 'body');
+    addSectionTip(
+      secId,
+      `Paragraph ${clumped.paragraphIndex + 1}: Consider placing citations immediately after specific claims rather than only at the end of a paragraph block.`,
+    );
+  }
+
   let bodyCitationPtsUsed = 0;
+  const inTextCap = std.pechenik.inTextCap ?? 4;
   if (layer2.inTextErrors.length > 0) {
-    // The same citation mistake repeated through the paper counts once (-1 systemic, -0.5 isolated;
-    // systemic missing comma before year is capped at -0.5 flat).
     const inTextCharges = chargeRepeatsOnce(layer2.inTextErrors, inTextErrorKind, {
-      'no comma before year': 0.5,
+      'no comma before year': std.pechenik.missingCommaBeforeYearCap ?? 0.5,
     });
     layer2.inTextErrors.forEach((err, i) => {
       addError('pechenik_intext', {
@@ -688,7 +786,7 @@ export function computeDeterministicBaseline(
         deduction: inTextCharges.perError[i].deduction,
       });
     });
-    const inTextPts = Math.min(4, roundHalf(inTextCharges.total));
+    const inTextPts = Math.min(inTextCap, roundHalf(inTextCharges.total));
     bodyCitationPtsUsed = inTextPts;
     addSummaryDeduction(
       'pechenik_intext',
@@ -714,13 +812,16 @@ export function computeDeterministicBaseline(
     uniqueYearMismatches.push(pair);
   }
   if (uniqueYearMismatches.length > 0) {
-    const rawYmPts = uniqueYearMismatches.length >= 2 ? 1.0 : 0.5;
-    const appliedYmPts = roundHalf(Math.min(rawYmPts, Math.max(0, 4 - bodyCitationPtsUsed)));
+    const rawYmPts =
+      uniqueYearMismatches.length >= 2
+        ? (std.pechenik.yearMismatchSystemicCap ?? 1.0)
+        : (std.pechenik.yearMismatchIsolatedDeduction ?? 0.5);
+    const appliedYmPts = roundHalf(Math.min(rawYmPts, Math.max(0, inTextCap - bodyCitationPtsUsed)));
     uniqueYearMismatches.forEach(({ citation: cit, reference: ref }, idx) => {
       addError('pechenik_intext', {
         location: `${cit.section} (Paragraph ${cit.paragraphIndex + 1})`,
         original: cit.fullParen,
-        explanation: `Citation year mismatch: text cites ${cit.fullParen} while bibliography lists ${ref.firstAuthorLast} (${ref.year}).${uniqueYearMismatches.length >= 2 ? (idx === 0 ? ` (${uniqueYearMismatches.length} year mismatches; flat -1.0 systemic cap under Body Citation Mechanics.)` : ' (Repeat; already counted.)') : ''}`,
+        explanation: `Citation year mismatch: text cites ${cit.fullParen} while bibliography lists ${ref.firstAuthorLast} (${ref.year}).${uniqueYearMismatches.length >= 2 ? (idx === 0 ? ` (${uniqueYearMismatches.length} year mismatches; flat -${rawYmPts.toFixed(1)} systemic cap under Body Citation Mechanics.)` : ' (Repeat; already counted.)') : ''}`,
         correction: `Verify actual publication year and align both the in-text citation and bibliography entry (${ref.firstAuthorLast}, ${ref.year}).`,
         deduction: idx === 0 ? rawYmPts : 0,
       });
@@ -733,7 +834,7 @@ export function computeDeterministicBaseline(
       addSummaryDeduction(
         'pechenik_intext',
         appliedYmPts,
-        `${uniqueYearMismatches.length} in-text vs. bibliography year mismatch(es) (${rawYmPts === 1 ? '-1.0 systemic' : '-0.5 isolated'}).`,
+        `${uniqueYearMismatches.length} in-text vs. bibliography year mismatch(es) (${rawYmPts >= 1 ? `-${rawYmPts.toFixed(1)} systemic` : `-${rawYmPts} isolated`}).`,
       );
       addSectionReason('body', 'Citation year mismatch', appliedYmPts, `${ymListNote}.`);
     }
@@ -750,7 +851,6 @@ export function computeDeterministicBaseline(
       !e.waived,
   );
   if (formatOnlyRefErrors.length > 0) {
-    // The same mistake repeated across entries counts once: -1 for the kind, -0.5 for a one-off mistake
     const bibCharges = chargeRepeatsOnce(formatOnlyRefErrors, (err) => bibErrorKind(err.message));
     formatOnlyRefErrors.forEach((err, i) => {
       const ref = refs.find((r) => r.id === err.refId) || {};
@@ -762,7 +862,7 @@ export function computeDeterministicBaseline(
         deduction: bibCharges.perError[i].deduction,
       });
     });
-    const bibFmtPts = Math.min(6, roundHalf(bibCharges.total));
+    const bibFmtPts = Math.min(std.pechenik.bibFormatCap ?? 6, roundHalf(bibCharges.total));
     addSummaryDeduction(
       'pechenik_bibliography',
       bibFmtPts,
@@ -776,6 +876,13 @@ export function computeDeterministicBaseline(
     );
   }
 
+  if (layer2.consistentFullJournalsWaived) {
+    addSectionTip(
+      'bibliography',
+      'Journal titles are consistently spelled out in full (0 pts waiver); for strict Pechenik Ch. 5 style, you can abbreviate multi-word journal titles consistently.',
+    );
+  }
+
   // --- Bibliography 6c: Alphabetization & Hanging Indents (-3.0 Developing band; NOT in 6b) ---
   const bib6cErrors = layer2.referenceListErrors.filter(
     (e) => e.rule === 'hanging_indent' || e.rule === 'alphabetization',
@@ -784,15 +891,16 @@ export function computeDeterministicBaseline(
     bib6cErrors.length > 0 ||
     Boolean(layer2.hasMissingHangingIndents) ||
     Boolean(layer2.hasAlphabetizationErrors);
+  const bib6cPts = std.pechenik.bibMechanicsDevelopingDeduction ?? 3;
   if (hasBib6cIssue) {
     bib6cErrors.forEach((err, idx) => {
       const ref = refs.find((r) => r.id === err.refId) || {};
       addError('pechenik_bibliography', {
         location: err.refLabel ? `Bibliography (6c) — ${err.refLabel}` : 'Bibliography (6c)',
         original: ref.raw ? ref.raw.slice(0, 140) : err.refLabel || 'Reference list',
-        explanation: `${err.message}${idx === 0 ? ' (Bibliography 6c Developing band: 3.0/6, -3.0 pts.)' : ' (Counted in Bibliography 6c -3.0 Developing band.)'}`,
+        explanation: `${err.message}${idx === 0 ? ` (Bibliography 6c Developing band: ${std.pechenik.bibMechanicsDevelopingScore.toFixed(1)}/6, -${bib6cPts.toFixed(1)} pts.)` : ` (Counted in Bibliography 6c -${bib6cPts.toFixed(1)} Developing band.)`}`,
         correction: err.suggestedCorrection || suggestRefCorrection(ref, err.message),
-        deduction: idx === 0 ? 3 : 0,
+        deduction: idx === 0 ? bib6cPts : 0,
       });
     });
     const mechParts = [];
@@ -802,25 +910,41 @@ export function computeDeterministicBaseline(
     if (layer2.hasAlphabetizationErrors || bib6cErrors.some((e) => e.rule === 'alphabetization')) {
       mechParts.push('not in alphabetical order');
     }
-    const mechDesc = `${mechParts.join(' and ')} (3.0/6 Developing band).`;
-    addSummaryDeduction('bib_mechanics', 3, `Bibliography 6c mechanics: ${mechDesc}`);
-    addSectionReason('bibliography', 'Bibliography mechanics (6c)', 3, mechDesc);
+    const mechDesc = `${mechParts.join(' and ')} (${std.pechenik.bibMechanicsDevelopingScore.toFixed(1)}/6 Developing band).`;
+    addSummaryDeduction('bib_mechanics', bib6cPts, `Bibliography 6c mechanics: ${mechDesc}`);
+    addSectionReason('bibliography', 'Bibliography mechanics (6c)', bib6cPts, mechDesc);
   }
 
   // Primary vs Review article distinction (Bib 6c): WAIVED (0 pts, comment-only tip)
   if (refs.length > 0 && !layer2.hasExplicitTypeDistinction) {
-    addError('missing_requirements', {
-      location: 'Bibliography',
-      original: 'Single ungrouped reference list',
-      explanation: 'Tip (0 pts, waived): Primary research articles and review articles are not separated or labeled.',
-      correction: 'Consider separating entries under "Primary Research Articles" and "Review Articles" headings (or labeling each type).',
-      deduction: 0,
-      isTip: true,
-    });
-    addSummaryTip(
-      'article_type_distinction',
-      'No deduction (waived — comment-only tip: consider separating or labeling Primary Research vs. Review Articles).',
-    );
+    if (std.waivers.primaryVsReviewTagging) {
+      addError('missing_requirements', {
+        location: 'Bibliography',
+        original: 'Single ungrouped reference list',
+        explanation: 'Tip (0 pts, waived): Primary research articles and review articles are not separated or labeled.',
+        correction: 'Consider separating entries under "Primary Research Articles" and "Review Articles" headings (or labeling each type).',
+        deduction: 0,
+        isTip: true,
+      });
+      addSummaryTip(
+        'article_type_distinction',
+        'No deduction (waived — comment-only tip: consider separating or labeling Primary Research vs. Review Articles).',
+      );
+      addSectionTip(
+        'bibliography',
+        'Optional: Separate or label Primary Research Articles vs. Review Articles for easier reader scanning (0 pts, waived).',
+      );
+    } else {
+      addError('missing_requirements', {
+        location: 'Bibliography',
+        original: 'Single ungrouped reference list',
+        explanation: 'Primary research articles and review articles are not separated or labeled.',
+        correction: 'Separate entries under "Primary Research Articles" and "Review Articles" headings (or label each type).',
+        deduction: 2,
+      });
+      addSummaryDeduction('article_type_distinction', 2, 'Primary vs. review articles are not distinguished.');
+      addSectionReason('bibliography', 'Primary vs. review distinction', 2, 'Primary and review articles are not separated or labeled.');
+    }
   }
 
   // --- Category 5: Missing, Duplicate, or Unused References (Bib 6a: -2.0 each) ---
@@ -837,13 +961,16 @@ export function computeDeterministicBaseline(
     });
   }
 
+  const missingUnusedPtsEach = std.pechenik.missingOrUnusedDeduction ?? 2;
+  const dupDoiPtsEach = std.pechenik.duplicateDeduction ?? 2;
+
   for (const r of trulyUnusedReferences) {
     addError('missing_duplicate_unused_refs', {
       location: `Bibliography — ${r.firstAuthorLast || r.id} (${r.year || 'n.d.'})`,
       original: r.raw.slice(0, 140),
       explanation: 'Listed in the bibliography but never cited in the text of the paper.',
       correction: 'Cite this source in the paper where relevant or remove it from the bibliography.',
-      deduction: 2,
+      deduction: missingUnusedPtsEach,
     });
   }
 
@@ -858,7 +985,7 @@ export function computeDeterministicBaseline(
       original: c.fullParen,
       explanation: 'Cited in-text but has no corresponding entry in the bibliography.',
       correction: 'Add the complete Pechenik bibliography entry with active DOI, or correct the author/year.',
-      deduction: isRepeatCitation ? 0 : 2,
+      deduction: isRepeatCitation ? 0 : missingUnusedPtsEach,
     });
   }
 
@@ -869,18 +996,18 @@ export function computeDeterministicBaseline(
       original: dup.raw.slice(0, 140),
       explanation: `${dup.duplicateOfLabel} and ${dupTag} share DOI ${dup.doi}, so they count as one source. One of the two entries is duplicated or misattributed.`,
       correction: 'Open the DOI, keep the entry whose authors, year, and volume match it, and fix or remove the other.',
-      deduction: 2,
+      deduction: dupDoiPtsEach,
     });
   }
 
   const unusedMissingPts =
     errorsByCategory.missing_duplicate_unused_refs.reduce((sum, e) => sum + (e.deduction || 0), 0);
   if (unusedMissingPts > 0) {
-    const cappedUnusedPts = Math.min(8, unusedMissingPts);
+    const cappedUnusedPts = Math.min(std.pechenik.unusedMissingDuplicateCap ?? 8, unusedMissingPts);
     addSummaryDeduction(
       'unused_missing_refs',
       cappedUnusedPts,
-      `${trulyUnusedReferences.length} unused ref(s), ${deductedMissingSources.size} source(s) cited but not in the bibliography${trulyOrphanCitations.length > deductedMissingSources.size ? ` (${trulyOrphanCitations.length} citations)` : ''}, ${(layer2.duplicateReferences || []).length} duplicate DOI(s) (-2.0 each).`,
+      `${trulyUnusedReferences.length} unused ref(s), ${deductedMissingSources.size} source(s) cited but not in the bibliography${trulyOrphanCitations.length > deductedMissingSources.size ? ` (${trulyOrphanCitations.length} citations)` : ''}, ${(layer2.duplicateReferences || []).length} duplicate DOI(s) (-${missingUnusedPtsEach.toFixed(1)} each).`,
     );
     const mismatchNote = describeReferenceMismatches({
       unused: [...trulyUnusedReferences, ...authorTypoPairs.map((p) => p.reference).filter((r) => layer2.crossCheck.unusedReferences.some((u) => u.id === r.id))],
@@ -892,7 +1019,11 @@ export function computeDeterministicBaseline(
   }
 
   // --- Category 6: Fabricated, Mismatched, or Unverifiable References (Bib 6a) ---
-  // Fabricated/mismatched/non-peer-reviewed = -2.0 each; borderline >10-yr = 0 pts tip; clearly >10-yr = -1.0
+  const fabPtsEach = std.pechenik.fabricatedDeduction ?? 2;
+  const mismatchPtsEach = std.pechenik.mismatchedDeduction ?? 2;
+  const oldPtsEach = std.pechenik.clearlyOutOfDateDeduction ?? 1;
+  const nonPeerPtsEach = std.pechenik.nonPeerReviewedDeduction ?? 2;
+
   for (const ref of refs) {
     const v = verifications?.[ref.id];
     const refTag = `${ref.firstAuthorLast || ref.id} (${ref.year || 'n.d.'})`;
@@ -907,6 +1038,10 @@ export function computeDeterministicBaseline(
           deduction: 0,
           isTip: true,
         });
+        addSectionTip(
+          'bibliography',
+          `${refTag}: Published in ${effYear}, right near the ${config.recencyYears}-year cutoff (0 pts, still counted); consider updating to a newer source when available.`,
+        );
       }
       continue;
     }
@@ -916,7 +1051,7 @@ export function computeDeterministicBaseline(
         original: ref.raw.slice(0, 140),
         explanation: `Confirmed Fabricated / Likely AI-Generated: ${v.summary}`,
         correction: 'Remove fabricated reference and replace with a verified, real peer-reviewed journal article.',
-        deduction: 2,
+        deduction: fabPtsEach,
       });
     } else if (v.status === VERIFICATION_STATUS.MISMATCH) {
       addError('fabricated_mismatched_refs', {
@@ -926,10 +1061,10 @@ export function computeDeterministicBaseline(
         correction: v.verifiedRecord
           ? `Verify whether you meant: ${v.verifiedRecord.firstAuthorFamily} et al. (${v.verifiedRecord.year}). ${v.verifiedRecord.title}`
           : 'Cross-check exact authors, title, journal, year, and DOI against the publisher record.',
-        deduction: 2,
+        deduction: mismatchPtsEach,
       });
     } else if (v.status === VERIFICATION_STATUS.OUT_OF_DATE) {
-      const isBorderline = v.isBorderlineRecency || isBorderlineRecencyYear(effYear);
+      const isBorderline = std.waivers.borderlineRecencySources && (v.isBorderlineRecency || isBorderlineRecencyYear(effYear));
       addError('fabricated_mismatched_refs', {
         location: `Bibliography — ${refTag}`,
         original: ref.raw.slice(0, 140),
@@ -939,9 +1074,15 @@ export function computeDeterministicBaseline(
         correction: isBorderline
           ? `Optional: consider updating to a source published in ${cutoffYear} or later.`
           : `Replace with a peer-reviewed source published in ${cutoffYear} or later.`,
-        deduction: isBorderline ? 0 : 1,
+        deduction: isBorderline ? 0 : oldPtsEach,
         isTip: isBorderline,
       });
+      if (isBorderline) {
+        addSectionTip(
+          'bibliography',
+          `${refTag}: Published in ${effYear}, right near the ${config.recencyYears}-year cutoff (0 pts, still counted); consider updating to a newer source when available.`,
+        );
+      }
     } else if (v.status === VERIFICATION_STATUS.UNVERIFIABLE) {
       addError('fabricated_mismatched_refs', {
         location: `Bibliography — ${refTag}`,
@@ -953,15 +1094,19 @@ export function computeDeterministicBaseline(
     }
   }
 
-  const authPts = fabricatedCount * 2 + mismatchCount * 2 + outOfDateCount * 1 + nonPeerCount * 2;
+  const authPts =
+    fabricatedCount * fabPtsEach +
+    mismatchCount * mismatchPtsEach +
+    outOfDateCount * oldPtsEach +
+    nonPeerCount * nonPeerPtsEach;
   if (authPts > 0) {
-    const cappedAuthPts = Math.min(8, authPts);
+    const cappedAuthPts = Math.min(std.pechenik.sourceAuthenticityCap ?? 8, authPts);
     const summaryNote =
       [
-        fabricatedCount ? `${fabricatedCount} fabricated (-2 each)` : '',
-        mismatchCount ? `${mismatchCount} mismatched (-2 each)` : '',
-        outOfDateCount ? `${outOfDateCount} out-of-date (-1 each)` : '',
-        nonPeerCount ? `${nonPeerCount} non-peer-reviewed URL(s) (-2 each)` : '',
+        fabricatedCount ? `${fabricatedCount} fabricated (-${fabPtsEach} each)` : '',
+        mismatchCount ? `${mismatchCount} mismatched (-${mismatchPtsEach} each)` : '',
+        outOfDateCount ? `${outOfDateCount} out-of-date (-${oldPtsEach} each)` : '',
+        nonPeerCount ? `${nonPeerCount} non-peer-reviewed URL(s) (-${nonPeerPtsEach} each)` : '',
       ]
         .filter(Boolean)
         .join(', ') + '.';
@@ -1001,15 +1146,22 @@ export function computeDeterministicBaseline(
   }
 
   // --- Categories 8, 9, 10: Spelling/Typos, Acronyms, Internal Writing & Formatting Consistency ---
-  // Prose spelling/typos are 0-pt tips; ONLY misspelled author surnames deduct (-0.5 each)
-  for (const e of wc.spellingErrors) addError('spelling_typos', e);
+  for (const e of wc.spellingErrors) {
+    addError('spelling_typos', e);
+    if ((e.deduction || 0) === 0 && e.isTip) {
+      addSectionTip(inferRubricSectionId(e.location, 'body'), `${e.location}: ${e.explanation}`);
+    }
+  }
   const deductedSpelling = wc.spellingErrors.filter((e) => (e.deduction || 0) > 0);
   if (deductedSpelling.length > 0) {
-    const pts = deductedSpelling.length >= 2 ? 1.0 : 0.5;
+    const pts =
+      deductedSpelling.length >= 2
+        ? (std.activeDeductions.misspelledAuthorSurnameSystemicCap ?? 1.0)
+        : (std.activeDeductions.misspelledAuthorSurnameIsolated ?? 0.5);
     addSummaryDeduction(
       'spelling_typos',
       pts,
-      `${deductedSpelling.length} misspelled author surname(s) (${pts === 1 ? '-1.0 flat systemic' : '-0.5 isolated'}).`,
+      `${deductedSpelling.length} misspelled author surname(s) (${pts >= 1 ? `-${pts.toFixed(1)} flat systemic` : `-${pts} isolated`}).`,
     );
     distributeCappedSectionReasons(
       deductedSpelling,
@@ -1026,7 +1178,7 @@ export function computeDeterministicBaseline(
   const deductedAcronyms = wc.acronymErrors.filter((e) => (e.deduction || 0) > 0);
   if (deductedAcronyms.length > 0) {
     const pts = roundHalf(deductedAcronyms.reduce((s, e) => s + e.deduction, 0));
-    addSummaryDeduction('acronyms', pts, `${deductedAcronyms.length} distinct acronym/abbreviation error(s) (-0.5 each).`);
+    addSummaryDeduction('acronyms', pts, `${deductedAcronyms.length} distinct acronym/abbreviation error(s) (-${std.scientificVoice.acronymErrorDeduction} each).`);
     distributeCappedSectionReasons(
       deductedAcronyms,
       pts,
@@ -1038,7 +1190,13 @@ export function computeDeterministicBaseline(
   }
 
   // Writing consistency: keep -1.5 duplicated paragraphs, -1.0 alternating *et al.*, -0.5 binomial nomenclature; waive polish tips (0 pts)
-  for (const e of wc.consistencyErrors) addError('writing_consistency', e);
+  for (const e of wc.consistencyErrors) {
+    addError('writing_consistency', e);
+    if ((e.deduction || 0) === 0 && e.isTip) {
+      addSectionTip(inferRubricSectionId(e.location, 'body'), e.explanation);
+    }
+  }
+  const bioNomPts = std.activeDeductions.binomialNomenclatureDeduction ?? 0.5;
   for (const b of layer2.bioNamingErrors) {
     const isCommonNameTip = b.rule === 'capitalized_common_name';
     addError('writing_consistency', {
@@ -1048,14 +1206,20 @@ export function computeDeterministicBaseline(
       correction:
         b.suggestedCorrection ||
         (b.rule === 'unitalicized_binomial' ? `*${b.term}*` : b.term.toLowerCase()),
-      deduction: isCommonNameTip ? 0 : 0.5,
+      deduction: isCommonNameTip ? 0 : bioNomPts,
       isTip: isCommonNameTip,
     });
+    if (isCommonNameTip) {
+      addSectionTip(
+        inferRubricSectionId(b.section, 'body'),
+        `Paragraph ${b.paragraphIndex + 1}: Lowercase common species name "${b.term}" mid-sentence.`,
+      );
+    }
   }
   const deductedConsistency = errorsByCategory.writing_consistency.filter((e) => (e.deduction || 0) > 0);
   if (deductedConsistency.length > 0) {
     const pts = Math.min(
-      3,
+      std.activeDeductions.writingConsistencyCap ?? 3,
       roundHalf(deductedConsistency.reduce((s, e) => s + e.deduction, 0)),
     );
     addSummaryDeduction(
@@ -1195,6 +1359,20 @@ export function computeDeterministicBaseline(
     const earned = roundHalf(Math.max(0, sec.maxPoints - deducted));
     const missingPoints = roundHalf(Math.max(0, sec.maxPoints - earned));
     const strengths = buildSectionStrengths(sec.id);
+    const coachingTips = sectionCoachingTips[sec.id] || [];
+    const rationale =
+      deducted === 0
+        ? 'No deterministic compliance, citation, or consistency deductions (run Gemini Deep Grade for content & scientific accuracy audit).'
+        : `-${deducted} pt(s) deducted: ${reasons.map((r) => `${r.category} (-${r.points})`).join('; ')}.`;
+    const canvasFeedback = formatSectionCanvasFeedback({
+      sectionTitle: sec.title,
+      earnedPoints: earned,
+      maxPoints: sec.maxPoints,
+      strengths,
+      deductionReasons: reasons,
+      coachingTips,
+      rationale,
+    });
 
     return {
       sectionId: sec.id,
@@ -1206,10 +1384,9 @@ export function computeDeterministicBaseline(
       wasCapped: rawDeducted > sec.maxPoints,
       strengths,
       deductionReasons: reasons,
-      rationale:
-        deducted === 0
-          ? 'No deterministic compliance, citation, or consistency deductions (run Gemini Deep Grade for content & scientific accuracy audit).'
-          : `-${deducted} pt(s) deducted: ${reasons.map((r) => `${r.category} (-${r.points})`).join('; ')}.`,
+      coachingTips,
+      rationale,
+      canvasFeedback,
     };
   });
 
@@ -1217,7 +1394,7 @@ export function computeDeterministicBaseline(
   const totalDeductions = roundHalf(TOTAL_RUBRIC_POINTS - totalScore);
   const grade = getLetterGrade(totalScore, TOTAL_RUBRIC_POINTS);
 
-  // Build concise, personalized Canvas-ready single-paragraph student feedback (Section 7E)
+  // Build concise, personalized Canvas-ready feedback (per-section + overall summary paragraph)
   const firstName = (paper.studentName || 'Student').split(/\s+/)[0];
   const strengthPhrase = layer1.wordCountMeetsMin && layer1.sectionCheck.allPresent
     ? `you met the length requirement (${layer1.split.manuscriptWordCount.toLocaleString()} words) and included all required sections of the review`
@@ -1231,10 +1408,22 @@ export function computeDeterministicBaseline(
     .slice(0, 3)
     .map((d) => d.category.toLowerCase());
 
-  const canvasParagraph =
+  const canvasParagraph = sanitizeParagraphTerms(
     mainIssues.length === 0
       ? `${firstName}, strong work on this final review paper—${strengthPhrase}, and your manuscript adheres closely to Biola Pechenik citation style, source eligibility rules, and proofreading consistency. Keep up this careful attention to literature synthesis and scientific accuracy as you move forward in your biology coursework.`
-      : `${firstName}, thank you for your work on this review paper—${strengthPhrase}. The main point deductions on this submission came from ${mainIssues.join(', ')}. Before future scientific writing submissions, double-check that every in-text citation and bibliography entry matches in author, year, and Pechenik formatting, verify that every listed source is real and peer-reviewed, and do a final pass for acronyms and scientific terminology consistency. You have a solid biological foundation here, and tightening these technical details will make your scientific writing much stronger.`;
+      : `${firstName}, thank you for your work on this review paper—${strengthPhrase}. The main point deductions on this submission came from ${mainIssues.join(', ')}. Before future scientific writing submissions, double-check that every in-text citation and bibliography entry matches in author, year, and Pechenik formatting, verify that every listed source is real and peer-reviewed, and do a final pass for acronyms and scientific terminology consistency. You have a solid biological foundation here, and tightening these technical details will make your scientific writing much stronger.`,
+  );
+
+  const sectionFeedback = rubricScores.map((s) => ({
+    sectionId: s.sectionId,
+    sectionTitle: s.sectionTitle,
+    maxPoints: s.maxPoints,
+    earnedPoints: s.earnedPoints,
+    deductedPoints: s.missingPoints,
+    coachingTips: s.coachingTips,
+    text: s.canvasFeedback,
+  }));
+  const canvasAllSections = buildAllSectionsCanvasFeedback(rubricScores, totalScore, grade.pct, grade.letter);
 
   // Flat legacy deductionBreakdown for compatibility with existing views
   const deductionBreakdown = deductionSummary
@@ -1250,6 +1439,7 @@ export function computeDeterministicBaseline(
 
   return {
     source: 'deterministic_baseline',
+    gradingStandardVersion: std.version,
     rubricScores,
     totalScore,
     totalDeductions,
@@ -1275,7 +1465,7 @@ export function computeDeterministicBaseline(
     deductionBreakdown,
     academicIntegrityFindings: [
       ...abstractOverlapFindings.map((f) => ({
-        type: f.severity === 'verbatim' ? 'Confirmed Copying (15+ non-technical words)' : 'Insufficient Paraphrasing / Patchwriting (10–14 words)',
+        type: f.severity === 'verbatim' ? `Confirmed Copying (${std.originality.verbatimMinWords}+ non-technical words)` : `Insufficient Paraphrasing / Patchwriting (${std.originality.patchwritingMinWords}–${std.originality.patchwritingMaxWords} words)`,
         passage: f.passage,
         source: f.sourceLabel,
         section: f.section,
@@ -1290,7 +1480,7 @@ export function computeDeterministicBaseline(
       })),
     ],
     scientificAccuracyFindings: proveFindings.map((f) => ({
-      claimPassage: f.excerpt,
+      claimPassage: f.excerpt || f.snippet || `"${f.word}"`,
       citedSource: f.location,
       issueType: 'Overstated Certainty ("prove")',
       explanation: `Uses "${f.word}" — empirical studies support, suggest, or demonstrate hypotheses rather than proving them.`,
@@ -1302,6 +1492,8 @@ export function computeDeterministicBaseline(
     },
     studentFeedback: {
       canvasParagraph,
+      canvasAllSections,
+      sectionFeedback,
       majorStrengths: `You ${strengthPhrase}.`,
       highestPriorityRevisions:
         mainIssues.length > 0
@@ -1322,6 +1514,7 @@ export function buildGeminiGradingPrompt(
   config,
   writingConsistency = null,
 ) {
+  const std = resolveGradingStandard(config);
   const abstractsBlock = layer2.references
     .map((ref) => {
       const v = verifications?.[ref.id];
@@ -1361,6 +1554,7 @@ export function buildGeminiGradingPrompt(
     layer1.quotes || {},
     layer2.references || [],
     verifications || {},
+    config,
   );
 
   const wcSummary = writingConsistency
@@ -1369,12 +1563,12 @@ export function buildGeminiGradingPrompt(
         `Acronym/Abbreviation Errors (${writingConsistency.acronymErrors.filter((e) => (e.deduction || 0) > 0).length}): ${writingConsistency.acronymErrors.filter((e) => (e.deduction || 0) > 0).slice(0, 8).map((e) => `${e.location}: ${e.explanation}`).join(' ; ') || 'None'}`,
         `Deducted Writing Consistency Issues (${writingConsistency.consistencyErrors.filter((e) => (e.deduction || 0) > 0).length}): ${writingConsistency.consistencyErrors.filter((e) => (e.deduction || 0) > 0).slice(0, 8).map((e) => `${e.location}: ${e.explanation}`).join(' ; ') || 'None'}`,
         `Overstated "prove"/"proved"/"proven" Occurrences (${proveFindings.length}): ${proveFindings.slice(0, 6).map((f) => `${f.location}: "${f.word}"`).join(' ; ') || 'None'}`,
-        `Abstract Word-Span Overlaps >=10 Non-Technical Words (${abstractOverlapFindings.length}): ${abstractOverlapFindings.slice(0, 6).map((f) => `${f.section} (Paragraph ${f.paragraphIndex + 1}) vs ${f.sourceLabel}: ${f.nonTechnicalWords} words (${f.severity})`).join(' ; ') || 'None'}`,
-        `et al. Italicization Consistency: ${writingConsistency.etAlItalics?.checked ? (writingConsistency.etAlItalics.isAlternating ? 'ALTERNATES (DEDUCT -1.0)' : 'Consistent (NO DEDUCTION)') : 'Not inspectable from plain text'}`,
+        `Abstract Word-Span Overlaps >=${std.originality.floorWords} Non-Technical Words (${abstractOverlapFindings.length}): ${abstractOverlapFindings.slice(0, 6).map((f) => `${f.section} (Paragraph ${f.paragraphIndex + 1}) vs ${f.sourceLabel}: ${f.nonTechnicalWords} words (${f.severity})`).join(' ; ') || 'None'}`,
+        `et al. Italicization Consistency: ${writingConsistency.etAlItalics?.checked ? (writingConsistency.etAlItalics.isAlternating ? `ALTERNATES (DEDUCT -${std.activeDeductions.alternatingEtAlItalicsDeduction.toFixed(1)})` : 'Consistent (NO DEDUCTION)') : 'Not inspectable from plain text'}`,
       ].join('\n- ')
     : [
         `Overstated "prove"/"proved"/"proven" Occurrences (${proveFindings.length}): ${proveFindings.slice(0, 6).map((f) => `${f.location}: "${f.word}"`).join(' ; ') || 'None'}`,
-        `Abstract Word-Span Overlaps >=10 Non-Technical Words (${abstractOverlapFindings.length}): ${abstractOverlapFindings.slice(0, 6).map((f) => `${f.section} (Paragraph ${f.paragraphIndex + 1}) vs ${f.sourceLabel}: ${f.nonTechnicalWords} words (${f.severity})`).join(' ; ') || 'None'}`,
+        `Abstract Word-Span Overlaps >=${std.originality.floorWords} Non-Technical Words (${abstractOverlapFindings.length}): ${abstractOverlapFindings.slice(0, 6).map((f) => `${f.section} (Paragraph ${f.paragraphIndex + 1}) vs ${f.sourceLabel}: ${f.nonTechnicalWords} words (${f.severity})`).join(' ; ') || 'None'}`,
       ].join('\n- ');
 
   const trulyUnused = layer2.crossCheck.trulyUnusedReferences ?? layer2.crossCheck.unusedReferences;
@@ -1383,40 +1577,40 @@ export function buildGeminiGradingPrompt(
 
   return `You are a biology professor grading a sophomore-level BIOS 200 Final Review Paper (Biola University) using the BIOS 200 Master Rubric (140 pts) and our locked BIOS 200 class grading standard ("clear, evident errors only—not looking for perfect writing, but improving and learning").
 
-LOCKED BIOS 200 CLASS GRADING STANDARD & PHILOSOPHY:
+LOCKED BIOS 200 CLASS GRADING STANDARD & PHILOSOPHY (${std.version}):
 1. Clear, Evident, Zero-Pushback Errors Only: Deduct ONLY for clear, evident, zero-pushback errors (objective rubric misses, factual/biological/methodological inaccuracies, verbatim copying, missing review questions/study designs). Treat writing polish, conversational tone, and minor phrasing slips as comment-only coaching tips (0 pts).
 2. Assignment Requirements: >= ${config.minWords} words excluding bibliography; >= ${config.minSources} VERIFIED, ELIGIBLE, PEER-REVIEWED sources published within ${config.recencyYears} years AND cited in-text; >= ${config.minPrimary} eligible primary research articles; >= ${config.minReviews} review articles; all 6 sections present.
    - Primary vs. review distinction (Bibliography 6c): WAIVED (0 pts, comment-only tip — do NOT deduct for ungrouped/unlabeled lists).
-   - Alphabetization & hanging indents (Bibliography 6c, NOT 6b): Missing hanging indents OR misalphabetization = -3.0 (3.0/6 Developing band).
+   - Alphabetization & hanging indents (Bibliography 6c, NOT 6b): Missing hanging indents OR misalphabetization = -${std.pechenik.bibMechanicsDevelopingDeduction.toFixed(1)} (${std.pechenik.bibMechanicsDevelopingScore.toFixed(1)}/6 Developing band).
    - Borderline >10-year sources (e.g., 2016 papers in late 2026 / 1 year past cutoff): 0 pts (comment-only tip) — do NOT deduct -1.0 or drop them from the 10-source minimum.
-   - Fabricated, duplicate, missing, or truly uncited sources (6a): -2.0 each.
+   - Fabricated, duplicate, missing, or truly uncited sources (6a): -${std.pechenik.fabricatedDeduction.toFixed(1)} each.
 3. Primary vs. Review Depth (Body Paragraphs B):
    - Apply 0 pts depth penalty to review papers (short/selective mentions are allowed as long as they are factually accurate).
-   - Require detailed Study -> Result -> Meaning depth for ONLY at least 2 primary research articles per body theme (4 total). Extra primary articles beyond 2 per theme receive 0 pts depth penalty.
+   - Require detailed Study -> Result -> Meaning depth for ONLY at least ${std.scientificVoice.primaryDepthRequiredPerTheme} primary research articles per body theme (${std.scientificVoice.primaryDepthTotalRequired} total). Extra primary articles beyond ${std.scientificVoice.primaryDepthRequiredPerTheme} per theme receive 0 pts depth penalty.
    - Factual, biological, or methodological accuracy errors still deduct on any cited claim.
 4. Introduction Extrapolation: Extrapolating from a source's Introduction/Background is allowed (0 pts, comment-only scope note).
 5. Turnitin / Word-Similarity & Originality (Contextual 10-Word Floor, Context Over Raw %) & Scientific Direct Quotes:
-   - Exclusions first: Set aside bibliographies, permitted Scripture quotes (in Faith & Science), standard technical/statistical terms, and generic biology definitions or boilerplate before judging copying.
-   - <10 consecutive non-technical words: 0 pts (incidental overlap or coaching note).
-   - 10–14 consecutive non-technical words (patchwriting): -0.5 (light deduction).
-   - 15+ consecutive non-technical words (verbatim sentence/passage copying): 0/2 on Scientific Voice & Originality (or -1.5 to -2.0 in Body sections, depending on severity/attribution).
+   - Exclusions first: Set aside bibliographies, permitted Scripture quotes/references (in Faith & Science), standard technical/statistical terms, and generic biology definitions or boilerplate before judging copying.
+   - <${std.originality.floorWords} consecutive non-technical words: 0 pts (incidental overlap or coaching note).
+   - ${std.originality.patchwritingMinWords}–${std.originality.patchwritingMaxWords} consecutive non-technical words (patchwriting): -${std.originality.patchwritingDeduction} (light deduction).
+   - ${std.originality.verbatimMinWords}+ consecutive non-technical words (verbatim sentence/passage copying): 0/2 on Scientific Voice & Originality (or -1.5 to -2.0 in Body sections, depending on severity/attribution).
    - Context over raw %: A higher raw Turnitin similarity index caused by reference lists, DOIs, or Scripture does NOT automatically trigger a penalty; conversely, a low overall percentage can still trigger a deduction if there is a clear, unquoted verbatim sentence or patchwriting span.
-   - Scientific direct quotes (Biblical quotes in Faith & Science are EXEMPT): -0.5 for 1 quoted source, -1.0 flat for 2+ distinct quoted sources, -2.0 for extended/disruptive block quotes.
+   - Scientific direct quotes (Biblical quotes in Faith & Science are EXEMPT): -${std.scientificVoice.directQuoteSingleSource} for 1 quoted source, -${std.scientificVoice.directQuoteMultiSourceCap.toFixed(1)} flat for 2+ distinct quoted sources, -${std.scientificVoice.directQuoteBlockDeduction.toFixed(1)} for extended/disruptive block quotes.
 6. Scientific Accuracy & Overstated "prove" Language:
    - Compare student claims against fetched abstracts. Flag unsupported claims, incorrect attribution, misinterpreted results, correlation-as-causation errors, overgeneralization from animal/cell studies to humans, and biological mechanism errors. State what the student wrote, what the original source reported, and how to correct it.
-   - "prove" / "proved" / "proven" rule (single paper-wide cap, excluding bibliographies and Scripture quotes): -0.5 for 1 occurrence, -1.0 flat for 2+ occurrences across the entire paper (never double-deduct across sections).
+   - "prove" / "proved" / "proven" rule (single paper-wide cap, excluding bibliographies and Scripture quotes): -${std.scientificVoice.proveSingleDeduction} for 1 occurrence, -${std.scientificVoice.proveSystemicCap.toFixed(1)} flat for 2+ occurrences across the entire paper (never double-deduct across sections).
 7. Faith & Science Integration:
    - WAIVE (0 pts) formal literary-genre or historical-context commentary (comment-only tip).
-   - KEEP (-1.0 if missing) the binary check on forward-looking personal/vocational calling as a Christian student or future professional.
+   - KEEP (-${std.activeDeductions.faithVocationMissingDeduction.toFixed(1)} if missing) the binary check on forward-looking personal/vocational calling as a Christian student or future professional.
 8. Pechenik Citation, Reference Style & Anti-Double-Penalty:
-   - List every individual error AND provide the corrected format. Repeated mistakes of the same kind count once (-1.0 systemic, -0.5 isolated; cap -6 in Bib 6b, -4 in Body Citation Mechanics).
-   - Year mismatches (in-text vs. Bibliography): -0.5 isolated / -1.0 flat systemic under Body Citation Mechanics. NEVER count a year-mismatch pair as an unused reference, orphan citation, or subtract it from the 10-source minimum.
+   - List every individual error AND provide the corrected format. Repeated mistakes of the same kind count once (-1.0 systemic, -0.5 isolated; cap -${std.pechenik.bibFormatCap} in Bib 6b, -${std.pechenik.inTextCap} in Body Citation Mechanics).
+   - Year mismatches (in-text vs. Bibliography): -${std.pechenik.yearMismatchIsolatedDeduction} isolated / -${std.pechenik.yearMismatchSystemicCap.toFixed(1)} flat systemic under Body Citation Mechanics. NEVER count a year-mismatch pair as an unused reference, orphan citation, or subtract it from the 10-source minimum.
    - Bibliography 6b: Require "and" before the final author ("Last, F.M., and Last, F.M."). Waive unabbreviated multi-word journal titles (0 pts) when consistent across the bibliography. Keep -0.5/-1.0 for "et al." in bib, APA "&", Title Case titles, bare/inactive DOIs, missing vol/pages, wrong journal/year/pages, and capitalized species epithets (e.g., "Vibrio Harveyi").
-   - *et al.* italicization exception: consistently italicized (*et al.*) or consistently plain (et al.) = 0 pts; alternating = -1.0; malformed ("et. al.", "et al") = deduct.
+   - *et al.* italicization exception: consistently italicized (*et al.*) or consistently plain (et al.) = 0 pts; alternating = -${std.activeDeductions.alternatingEtAlItalicsDeduction.toFixed(1)}; malformed ("et. al.", "et al") = deduct.
 9. Waived Style/Polish Items (0 pts, comment-only tips ONLY) vs. Kept Consistency Deductions:
    - WAIVE (0 pts): prose spelling/typos, straight vs. curly apostrophes, US vs. UK spelling mixing, hyphenation mixing, ordinals ("3rd" vs. "third"), colon spacing after volume/issue, clumped/end-of-block citations within cited blocks, document page-numbering errors, and orphaned headings.
-   - KEEP: -0.5 for misspelled author surnames or corrupted reference authors; -0.5 per distinct acronym error (undefined before first use, earlier full term without "(ACRONYM)" followed by bare acronym later, or alternating full term and acronym — NO penalty for defined-but-unused acronyms; Abstract vs. Introduction nuance: do NOT penalize an acronym for not being defined in the Abstract if it is defined in the Introduction, but deduct -0.5 if left undefined entering Body/Discussion); -1.5 for duplicated paragraphs/sections; -0.5 for binomial nomenclature capitalization/italicization errors.
-10. Formatting in Feedback: ALWAYS spell out "Paragraph" / "Paragraphs" (NEVER abbreviate as "Para"). Clearly separate point deductions from no-penalty coaching tips.
+   - KEEP: -${std.activeDeductions.misspelledAuthorSurnameIsolated} for misspelled author surnames or corrupted reference authors; -${std.scientificVoice.acronymErrorDeduction} per distinct acronym error (undefined before first use, earlier full term without "(ACRONYM)" followed by bare acronym later, or alternating full term and acronym — NO penalty for defined-but-unused acronyms; Abstract vs. Introduction nuance: do NOT penalize an acronym for not being defined in the Abstract if it is defined in the Introduction, but deduct -0.5 if left undefined entering Body/Discussion); -${std.activeDeductions.duplicatedParagraphDeduction} for duplicated paragraphs/sections; -${std.activeDeductions.binomialNomenclatureDeduction} for binomial nomenclature capitalization/italicization errors.
+10. Formatting in Feedback: ALWAYS spell out "Paragraph" / "Paragraphs" (NEVER abbreviate as "Para"). Clearly separate point deductions from no-penalty coaching tips (0 pts) for every section.
 11. Avoid double-penalizing the same underlying error across categories unless it independently violates multiple rubric criteria.
 
 BIOS 200 MASTER RUBRIC (140 POINTS TOTAL):
@@ -1441,16 +1635,16 @@ ${abstractsBlock || '(No references parsed)'}
 STUDENT MANUSCRIPT TEXT (EXCLUDING BIBLIOGRAPHY):
 ${layer1.split.manuscriptText.slice(0, 120000)}
 
-Return ONLY valid JSON with this exact structure (for EVERY rubric section, keep "strengths" and "missing_points_reasons" ultra-brief for quick scanning — short phrases <= 12 words each, NO journal titles, article titles, or long quotes; ALWAYS spell out "Paragraph"/"Paragraphs", never "Para"; put full citation/journal details in detailed_errors_by_category):
+Return ONLY valid JSON with this exact structure (for EVERY rubric section, keep "strengths", "missing_points_reasons", and "coaching_tips" ultra-brief for quick scanning — short phrases <= 12 words each, NO journal titles, article titles, or long quotes; ALWAYS spell out "Paragraph"/"Paragraphs", never "Para"; strictly separate point deductions in "missing_points_reasons" from 0-pt "coaching_tips"; put full citation/journal details in detailed_errors_by_category):
 {
   "rubric_scores": {
     "sections": [
-      { "section_id": "abstract", "section_title": "Abstract", "max_points": 20, "earned_points": 0, "strengths": ["Short phrase of what was done well"], "missing_points_reasons": ["Short reason (-X pts)"], "rationale": "..." },
-      { "section_id": "introduction", "section_title": "Introduction", "max_points": 20, "earned_points": 0, "strengths": ["..."], "missing_points_reasons": [], "rationale": "..." },
-      { "section_id": "body", "section_title": "Body Paragraphs: Themes 1 & 2", "max_points": 40, "earned_points": 0, "strengths": ["..."], "missing_points_reasons": [], "rationale": "..." },
-      { "section_id": "discussion", "section_title": "Discussion / Conclusion", "max_points": 20, "earned_points": 0, "strengths": ["..."], "missing_points_reasons": [], "rationale": "..." },
-      { "section_id": "faith_science", "section_title": "Faith & Science Integration", "max_points": 20, "earned_points": 0, "strengths": ["..."], "missing_points_reasons": [], "rationale": "..." },
-      { "section_id": "bibliography", "section_title": "Bibliography", "max_points": 20, "earned_points": 0, "strengths": ["..."], "missing_points_reasons": [], "rationale": "..." }
+      { "section_id": "abstract", "section_title": "Abstract", "max_points": 20, "earned_points": 0, "strengths": ["Short phrase of what was done well"], "missing_points_reasons": ["Short reason (-X pts)"], "coaching_tips": ["Optional 0-pt tip"], "rationale": "..." },
+      { "section_id": "introduction", "section_title": "Introduction", "max_points": 20, "earned_points": 0, "strengths": ["..."], "missing_points_reasons": [], "coaching_tips": [], "rationale": "..." },
+      { "section_id": "body", "section_title": "Body Paragraphs: Themes 1 & 2", "max_points": 40, "earned_points": 0, "strengths": ["..."], "missing_points_reasons": [], "coaching_tips": [], "rationale": "..." },
+      { "section_id": "discussion", "section_title": "Discussion / Conclusion", "max_points": 20, "earned_points": 0, "strengths": ["..."], "missing_points_reasons": [], "coaching_tips": [], "rationale": "..." },
+      { "section_id": "faith_science", "section_title": "Faith & Science Integration", "max_points": 20, "earned_points": 0, "strengths": ["..."], "missing_points_reasons": [], "coaching_tips": [], "rationale": "..." },
+      { "section_id": "bibliography", "section_title": "Bibliography", "max_points": 20, "earned_points": 0, "strengths": ["..."], "missing_points_reasons": [], "coaching_tips": [], "rationale": "..." }
     ],
     "total_score": 0,
     "letter_grade": "A"
@@ -1584,12 +1778,19 @@ export function normalizeGeminiResponse(rawJson, baseline) {
     const missingPoints = roundHalf(Math.max(0, sec.maxPoints - earned));
 
     const gemStrengths = Array.isArray(match?.strengths)
-      ? match.strengths.map((s) => String(s || '').trim()).filter(Boolean)
+      ? match.strengths.map((s) => sanitizeParagraphTerms(String(s || '').trim())).filter(Boolean)
       : [];
     const strengths = gemStrengths.length > 0 ? gemStrengths : baseSec?.strengths || [];
 
     const gemReasons = Array.isArray(match?.missing_points_reasons)
-      ? match.missing_points_reasons.map(parseGeminiReasonEntry).filter(Boolean)
+      ? match.missing_points_reasons
+          .map(parseGeminiReasonEntry)
+          .filter(Boolean)
+          .map((r) => ({
+            ...r,
+            category: sanitizeParagraphTerms(r.category),
+            explanation: sanitizeParagraphTerms(r.explanation),
+          }))
       : [];
 
     let deductionReasons = gemReasons;
@@ -1599,7 +1800,7 @@ export function normalizeGeminiResponse(rawJson, baseline) {
         .map((d) => ({
           category: d.category,
           points: d.points,
-          explanation: d.explanation,
+          explanation: sanitizeParagraphTerms(d.explanation),
         }));
       const matchedSum = roundHalf(matchedRows.reduce((s, r) => s + (r.points || 0), 0));
       deductionReasons = [...matchedRows];
@@ -1608,13 +1809,29 @@ export function normalizeGeminiResponse(rawJson, baseline) {
         deductionReasons.push({
           category: 'Rubric Evaluation',
           points: rem > 0 ? rem : missingPoints,
-          explanation: match.rationale,
+          explanation: sanitizeParagraphTerms(match.rationale),
         });
       }
       if (deductionReasons.length === 0 && baseSec?.deductionReasons?.length > 0) {
         deductionReasons = baseSec.deductionReasons;
       }
     }
+
+    const gemTips = Array.isArray(match?.coaching_tips)
+      ? match.coaching_tips.map((t) => sanitizeParagraphTerms(String(t || '').trim())).filter(Boolean)
+      : [];
+    const baseTips = Array.isArray(baseSec?.coachingTips) ? baseSec.coachingTips : [];
+    const coachingTips = [...new Set([...gemTips, ...baseTips])];
+    const rationale = sanitizeParagraphTerms(match?.rationale || '');
+    const canvasFeedback = formatSectionCanvasFeedback({
+      sectionTitle: sec.title,
+      earnedPoints: earned,
+      maxPoints: sec.maxPoints,
+      strengths,
+      deductionReasons,
+      coachingTips,
+      rationale,
+    });
 
     return {
       sectionId: sec.id,
@@ -1626,7 +1843,9 @@ export function normalizeGeminiResponse(rawJson, baseline) {
       wasCapped: false,
       strengths,
       deductionReasons,
-      rationale: match?.rationale || '',
+      coachingTips,
+      rationale,
+      canvasFeedback,
     };
   });
 
@@ -1643,10 +1862,10 @@ export function normalizeGeminiResponse(rawJson, baseline) {
     errorsByCategory[cat.id] =
       gemList.length > 0
         ? gemList.map((row) => ({
-            location: row.location || 'Manuscript',
+            location: sanitizeParagraphTerms(row.location || 'Manuscript'),
             original: row.original || '',
-            explanation: row.explanation || '',
-            correction: row.correction || '',
+            explanation: sanitizeParagraphTerms(row.explanation || ''),
+            correction: sanitizeParagraphTerms(row.correction || ''),
             deduction: roundHalf(Math.max(0, Number(row.deduction) || 0)),
           }))
         : baseList;
@@ -1660,7 +1879,7 @@ export function normalizeGeminiResponse(rawJson, baseline) {
       rubricSection: BIOS200_RUBRIC.find((s) => s.id === d.rubricSectionId)?.title || d.rubricSectionId,
       rubricSectionId: d.rubricSectionId,
       points: d.points,
-      explanation: d.explanation,
+      explanation: sanitizeParagraphTerms(d.explanation),
     }));
 
   const integrityFindings = Array.isArray(rawJson?.academic_integrity_findings)
@@ -1668,17 +1887,17 @@ export function normalizeGeminiResponse(rawJson, baseline) {
         type: f.type || 'Academic Integrity',
         passage: f.passage || '',
         source: f.source || 'Unspecified',
-        section: f.section || 'Manuscript',
-        explanation: f.explanation || '',
+        section: sanitizeParagraphTerms(f.section || 'Manuscript'),
+        explanation: sanitizeParagraphTerms(f.explanation || ''),
       }))
     : baseline.academicIntegrityFindings;
 
   const accuracyFindings = Array.isArray(rawJson?.scientific_accuracy_findings)
     ? rawJson.scientific_accuracy_findings.map((f) => ({
         claimPassage: f.claim_passage || '',
-        citedSource: f.cited_source || 'Unspecified',
+        citedSource: sanitizeParagraphTerms(f.cited_source || 'Unspecified'),
         issueType: f.issue_type || 'Scientific Accuracy',
-        explanation: f.explanation || '',
+        explanation: sanitizeParagraphTerms(f.explanation || ''),
       }))
     : [];
 
@@ -1687,6 +1906,17 @@ export function normalizeGeminiResponse(rawJson, baseline) {
   const fallbackCanvas = [fb.major_strengths, fb.highest_priority_revisions, fb.encouraging_closing]
     .filter(Boolean)
     .join(' ');
+
+  const sectionFeedback = rubricScores.map((s) => ({
+    sectionId: s.sectionId,
+    sectionTitle: s.sectionTitle,
+    maxPoints: s.maxPoints,
+    earnedPoints: s.earnedPoints,
+    deductedPoints: s.missingPoints,
+    coachingTips: s.coachingTips,
+    text: s.canvasFeedback,
+  }));
+  const canvasAllSections = buildAllSectionsCanvasFeedback(rubricScores, totalScore, grade.pct, grade.letter);
 
   return {
     ...baseline,
@@ -1710,11 +1940,11 @@ export function normalizeGeminiResponse(rawJson, baseline) {
           : null,
       involvementLabel: aiBlock.involvement_label || null,
       likelyUsagePattern: aiBlock.likely_usage_pattern || null,
-      extentNarrative: aiBlock.extent_narrative || null,
+      extentNarrative: aiBlock.extent_narrative ? sanitizeParagraphTerms(aiBlock.extent_narrative) : null,
       counterSignals: Array.isArray(aiBlock.counter_signals) ? aiBlock.counter_signals : null,
       objectiveSignals:
         Array.isArray(aiBlock.objective_signals) && aiBlock.objective_signals.length > 0
-          ? aiBlock.objective_signals
+          ? aiBlock.objective_signals.map((s) => sanitizeParagraphTerms(String(s || '')))
           : baseline.aiSignalsAndQuestions.objectiveSignals,
       verificationQuestions:
         Array.isArray(aiBlock.verification_questions) && aiBlock.verification_questions.length > 0
@@ -1722,11 +1952,18 @@ export function normalizeGeminiResponse(rawJson, baseline) {
           : baseline.aiSignalsAndQuestions.verificationQuestions,
     },
     studentFeedback: {
-      canvasParagraph: fb.canvas_paragraph || fallbackCanvas || baseline.studentFeedback.canvasParagraph,
-      majorStrengths: fb.major_strengths || baseline.studentFeedback.majorStrengths,
-      highestPriorityRevisions:
+      canvasParagraph: sanitizeParagraphTerms(
+        fb.canvas_paragraph || fallbackCanvas || baseline.studentFeedback.canvasParagraph,
+      ),
+      canvasAllSections,
+      sectionFeedback,
+      majorStrengths: sanitizeParagraphTerms(fb.major_strengths || baseline.studentFeedback.majorStrengths),
+      highestPriorityRevisions: sanitizeParagraphTerms(
         fb.highest_priority_revisions || baseline.studentFeedback.highestPriorityRevisions,
-      encouragingClosing: fb.encouraging_closing || baseline.studentFeedback.encouragingClosing,
+      ),
+      encouragingClosing: sanitizeParagraphTerms(
+        fb.encouraging_closing || baseline.studentFeedback.encouragingClosing,
+      ),
     },
   };
 }

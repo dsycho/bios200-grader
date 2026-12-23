@@ -4,6 +4,8 @@
  * and File Forensics (100% client-side).
  */
 
+import { resolveGradingStandard } from '../data/gradingStandard.js';
+
 const BIB_HEADING_REGEX = /^(?:\d+\.?\s*)?(?:bibliography|literature\s+cited|references|works\s+cited|cited\s+literature|reference\s+list)\s*:?$/i;
 
 const SECTION_PATTERNS = [
@@ -503,15 +505,17 @@ function isTechnicalOrStatWord(normWord) {
 }
 
 function tokenizeForOverlap(text, excludeSpans = []) {
-  // Mask out excluded spans (Scripture quotes, already-flagged scientific quotes) & parenthetical citations
+  // Mask out excluded spans (Scripture quotes, already-flagged scientific quotes), Scripture references & parenthetical citations
   const chars = [...text];
   for (const sp of excludeSpans) {
     const start = Math.max(0, sp.startOffset ?? 0);
     const end = Math.min(chars.length, sp.endOffset ?? 0);
     for (let i = start; i < end; i += 1) chars[i] = ' ';
   }
+  const scriptureRe = new RegExp(SCRIPTURE_BOOK_REGEX.source, 'gi');
   const masked = chars
     .join('')
+    .replace(scriptureRe, (m) => ' '.repeat(m.length))
     .replace(/\([^)]*(?:19|20)\d{2}[a-z]?[^)]*\)/g, (m) => ' '.repeat(m.length));
 
   // Mark generic biology/statistical boilerplate character positions
@@ -545,11 +549,12 @@ function tokenizeForOverlap(text, excludeSpans = []) {
 
 /**
  * Deterministic BIOS 200 contextual word-span originality scanner against fetched CrossRef/OpenAlex abstracts.
- * - Excludes bibliographies, headers, permitted Scripture quotes, already-flagged scientific quotes (anti-double-penalty),
+ * Thresholds and deductions are driven by LOCKED_GRADING_STANDARD.originality:
+ * - Excludes bibliographies, headers, Scripture quotes & references, already-flagged scientific quotes,
  *   standard technical/statistical terms, and generic biology boilerplate.
- * - < 10 consecutive non-technical words: 0 pts (incidental overlap, not deducted).
+ * - < floorWords (10) consecutive non-technical words: 0 pts (incidental overlap, not deducted).
  * - 10–14 consecutive non-technical words (patchwriting): -0.5.
- * - 15+ consecutive non-technical words (verbatim copying): 0/2 on Voice & Originality (or -2.0 in Body).
+ * - 15+ consecutive non-technical words (verbatim copying): 0/2 on Voice & Originality (or -1.5 to -2.0 in Body).
  */
 export function scanAbstractWordSpans(
   manuscriptParagraphs = [],
@@ -557,14 +562,21 @@ export function scanAbstractWordSpans(
   quotes = {},
   references = [],
   verifications = {},
+  config = null,
 ) {
+  const std = resolveGradingStandard(config);
+  const floorWords = std.originality.floorWords ?? 10;
+  const verbatimMinWords = std.originality.verbatimMinWords ?? 15;
+  const patchDeduction = std.originality.patchwritingDeduction ?? 0.5;
+  const verbatimDeduction = std.originality.verbatimDeduction ?? 2.0;
+
   const abstractSources = [];
   for (const ref of references || []) {
     const v = verifications?.[ref.id];
     const abs = v?.abstract;
     if (!abs || typeof abs !== 'string' || abs.length < 60) continue;
     const absTokens = tokenizeForOverlap(abs);
-    if (absTokens.length < 10) continue;
+    if (absTokens.length < floorWords) continue;
 
     // Build 5-gram seed index for fast, exact maximal contiguous match search
     const index = new Map();
@@ -597,7 +609,7 @@ export function scanAbstractWordSpans(
     if (section === 'header' || section === 'bibliography' || para.isHeading) continue;
 
     const paraTokens = tokenizeForOverlap(para.text, quotesByPara.get(para.index) || []);
-    if (paraTokens.length < 10) continue;
+    if (paraTokens.length < floorWords) continue;
 
     const paraMatches = [];
 
@@ -624,13 +636,13 @@ export function scanAbstractWordSpans(
           if (len > bestLen) bestLen = len;
         }
 
-        if (bestLen >= 10) {
+        if (bestLen >= floorWords) {
           const spanTokens = paraTokens.slice(i, i + bestLen);
           const nonTechnicalCount = spanTokens.filter((t) => !t.isTechnical).length;
-          if (nonTechnicalCount >= 10) {
+          if (nonTechnicalCount >= floorWords) {
             const startChar = spanTokens[0].start;
             const endChar = spanTokens[spanTokens.length - 1].end;
-            const severity = nonTechnicalCount >= 15 ? 'verbatim' : 'patchwriting';
+            const severity = nonTechnicalCount >= verbatimMinWords ? 'verbatim' : 'patchwriting';
             paraMatches.push({
               paragraphIndex: para.index,
               section,
@@ -642,7 +654,7 @@ export function scanAbstractWordSpans(
               endOffset: endChar,
               passage: para.text.slice(startChar, endChar).trim(),
               severity,
-              deduction: severity === 'verbatim' ? 2.0 : 0.5,
+              deduction: severity === 'verbatim' ? verbatimDeduction : patchDeduction,
             });
           }
           i += bestLen;

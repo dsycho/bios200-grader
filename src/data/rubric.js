@@ -1,9 +1,23 @@
+import {
+  LOCKED_GRADING_STANDARD,
+  CALIBRATION_BENCHMARKS,
+  resolveGradingStandard,
+  sanitizeParagraphTerms,
+} from './gradingStandard.js';
+
+export {
+  LOCKED_GRADING_STANDARD,
+  CALIBRATION_BENCHMARKS,
+  resolveGradingStandard,
+  sanitizeParagraphTerms,
+};
+
 export const DEFAULT_CONFIG = {
-  minWords: 2000,
-  minSources: 10,
-  recencyYears: 10,
-  minPrimary: 5, // Toggleable: 5 (Master Rubric Sec. 6, default) or 4 (Grading Guidelines)
-  minReviews: 2,
+  minWords: LOCKED_GRADING_STANDARD.defaults.minWords,
+  minSources: LOCKED_GRADING_STANDARD.defaults.minSources,
+  recencyYears: LOCKED_GRADING_STANDARD.defaults.recencyYears,
+  minPrimary: LOCKED_GRADING_STANDARD.defaults.minPrimary, // Toggleable: 5 (default) or 4
+  minReviews: LOCKED_GRADING_STANDARD.defaults.minReviews,
   geminiApiKey: '',
   geminiModel: 'gemini-helium',
 };
@@ -93,10 +107,10 @@ export const BIOS200_RUBRIC = [
         name: 'Scientific Voice & Originality (No Direct Quotes)',
         maxPoints: 2,
         tiers: {
-          exceptional: '2 pts — Entirely original prose, precise scientific terminology, formal tone, and zero direct quotes.',
-          proficient: '1.5 pts — Original wording with minor phrasing flaws; maintains formal scientific tone.',
-          developing: '1 pt — Informal phrasing, awkward transitions, or repetitive structures.',
-          unsatisfactory: '0 pts — Contains direct quotes, plagiarized, or copied abstract text.',
+          exceptional: '2 pts — Original prose, zero direct quotes, and <10 consecutive non-technical words overlapping any source.',
+          proficient: '1.5 pts — Minor patchwriting (10–14 consecutive non-technical words: -0.5) or isolated scientific quote (-0.5).',
+          developing: '1 pt — Multiple quoted sources (-1.0 flat) or clear scientific voice errors.',
+          unsatisfactory: '0 pts — Verbatim copied sentence (15+ consecutive non-technical words) or extended block quote.',
         },
       },
     ],
@@ -115,7 +129,7 @@ export const BIOS200_RUBRIC = [
         maxPoints: 5,
         tiers: {
           exceptional: '5 pts — Clearly establishes biological/clinical importance, explains normal pathways/systems, and shows how disruption causes a specific problem without reporting study data.',
-          proficient: '4 pts — Establishes importance and normal biology, with slightly abrupt transition to disruption.',
+          proficient: '4 pts — Establishes importance and normal biology, with minor omissions.',
           developing: '2.5 pts — Lacks normal biology details before disruption, or prematurely reports detailed study results.',
           unsatisfactory: '0 pts — Paragraph 1 is unattempted or fails to establish biological background.',
         },
@@ -125,7 +139,7 @@ export const BIOS200_RUBRIC = [
         name: 'Paragraph 2: Research Problem & Gap',
         maxPoints: 5,
         tiers: {
-          exceptional: '5 pts — Narrows smoothly to specific focus, states what current research suggests, explicitly identifies a specific gap/uncertainty, and justifies synthesizing the literature.',
+          exceptional: '5 pts — Narrows smoothly to specific focus, states what current research suggests, explicitly identifies a specific gap/uncertainty, and justifies synthesizing the literature (extrapolating from a source Introduction/Background is permitted, 0 pts).',
           proficient: '4 pts — Narrows to focus and identifies a gap, but justification or gap is somewhat generic.',
           developing: '2.5 pts — Does not clearly identify a specific gap, or overloads with detailed study results.',
           unsatisfactory: '0 pts — Paragraph 2 is unattempted or missing core elements.',
@@ -148,7 +162,7 @@ export const BIOS200_RUBRIC = [
         maxPoints: 3,
         tiers: {
           exceptional: '3 pts — Follows three-paragraph flow (Broad → Specific → Roadmap), each paragraph fulfilling one clear job.',
-          proficient: '2.5 pts — Follows overall inverted-pyramid flow with minor transition drift.',
+          proficient: '2.5 pts — Follows overall inverted-pyramid flow with minor structural overlap.',
           developing: '1.5 pts — Blends paragraph functions (e.g., thesis in Paragraph 1 or broad background in Paragraph 3).',
           unsatisfactory: '0 pts — Does not follow a structured inverted-pyramid progression.',
         },
@@ -158,10 +172,10 @@ export const BIOS200_RUBRIC = [
         name: 'Scientific Voice & Originality (No Direct Quotes)',
         maxPoints: 2,
         tiers: {
-          exceptional: '2 pts — Entirely original wording, scientific vocabulary, formal tone, and no direct quotes or copied text.',
-          proficient: '1.5 pts — Original words with minor phrasing flaws; maintains scientific tone.',
-          developing: '1 pt — Informal tone, vague statements, or repetitive sentence structures.',
-          unsatisfactory: '0 pts — Contains direct quotes or plagiarized/copied source text.',
+          exceptional: '2 pts — Original wording, accurate scientific voice, zero direct quotes, and <10 consecutive non-technical overlapping words.',
+          proficient: '1.5 pts — Patchwriting (10–14 non-technical words: -0.5) or 1 scientific quote (-0.5).',
+          developing: '1 pt — Multiple quoted sources (-1.0 flat) or recurring voice/acronym errors.',
+          unsatisfactory: '0 pts — Verbatim copied sentence (15+ consecutive non-technical words) or extended block quote.',
         },
       },
     ],
@@ -172,7 +186,7 @@ export const BIOS200_RUBRIC = [
     title: 'Body Paragraphs: Themes 1 & 2',
     maxPoints: 40,
     biblicalQuotesPermitted: false,
-    keyFocus: 'Claims, mechanisms, evidence (Study → Result → Meaning), synthesis, and immediate citations',
+    keyFocus: 'Claims, mechanisms, evidence (Study → Result → Meaning for ≥2 primary articles/theme), synthesis, and citations',
     criteria: [
       {
         id: 'body_claims',
@@ -180,7 +194,7 @@ export const BIOS200_RUBRIC = [
         maxPoints: 8,
         tiers: {
           exceptional: '8 pts — Both themes open with clear, thesis-aligned scientific claims (not author names) and establish needed biological mechanisms before evidence.',
-          proficient: '6.5 pts — Both themes include claims and biological context, but explanations are brief or one opens with an author name.',
+          proficient: '6.5 pts — Both themes include claims and biological context, with brief gaps or one opening with an author name.',
           developing: '4 pts — Omits needed biological background before evidence, or both themes open with author names.',
           unsatisfactory: '0 pts — Paragraphs A are unattempted or lack claims and biological context.',
         },
@@ -190,7 +204,7 @@ export const BIOS200_RUBRIC = [
         name: 'Evidence Integration & Study → Result → Meaning (Paragraphs B)',
         maxPoints: 14,
         tiers: {
-          exceptional: '14 pts — Integrates ≥2 primary research articles per theme (≥4 total) and consistently applies Study → Result → Meaning.',
+          exceptional: '14 pts — Applies Study → Result → Meaning depth to at least 2 primary research articles per theme (4 total). Extra primary articles beyond 2 per theme and review papers incur 0 pts depth penalty (factual/biological/methodological accuracy still checked on all claims).',
           proficient: '11 pts — Includes 2 primary articles per theme with superficial interpretations, or 2 in one theme and 1 in the other.',
           developing: '7 pts — Fewer than 2 primary articles per theme, reports findings without meaning, or presents isolated abstracts.',
           unsatisfactory: '0 pts — Paragraphs B are unattempted, lack primary research articles, or omit findings.',
@@ -209,12 +223,12 @@ export const BIOS200_RUBRIC = [
       },
       {
         id: 'body_citations',
-        name: 'Immediate Citation Mechanics & Placement',
+        name: 'Citation Mechanics & Placement',
         maxPoints: 4,
         tiers: {
-          exceptional: '4 pts — Places citations immediately after specific claims, results, and interpretations; avoids trailing end-of-paragraph citations and uncited claims.',
-          proficient: '3 pts — Cites regularly with minor placement errors (sentence late or occasional paragraph-end clumping).',
-          developing: '2 pts — Frequently misplaces citations, relies on end-of-paragraph clumping, or omits citations for source material.',
+          exceptional: '4 pts — Pechenik author–year format ((Author, Year), (Author and Author, Year), (Author et al., Year)), placed inside the sentence before the period, with reconciled years (end-of-block citations inside already-attributed blocks are waived, 0 pts).',
+          proficient: '3 pts — Isolated in-text formatting, placement, or year-mismatch errors (-0.5 isolated / -1.0 systemic).',
+          developing: '2 pts — Multiple systemic Pechenik citation errors or repeated post-period placement.',
           unsatisfactory: '0 pts — Does not cite sources or relies on unreferenced statements throughout.',
         },
       },
@@ -223,10 +237,10 @@ export const BIOS200_RUBRIC = [
         name: 'Scientific Voice & Originality (No Direct Quotes)',
         maxPoints: 4,
         tiers: {
-          exceptional: '4 pts — Entirely original wording, precise terminology, formal tone, zero direct quotes, and synthesis independent of author-name scaffolding.',
-          proficient: '3.5 pts — Original wording with minor phrasing flaws; maintains scientific tone.',
-          developing: '2 pts — Informal tone, direct quotes, or repetitive structures interrupting synthesis.',
-          unsatisfactory: '0 pts — Contains plagiarized or unoriginal text copied directly from sources.',
+          exceptional: '4 pts — Original prose (<10 consecutive non-technical overlapping words), zero direct quotes, no overstated "prove" claims, and consistent terminology.',
+          proficient: '3.5 pts — Patchwriting (10–14 words: -0.5), 1 quoted source (-0.5), or 1 "prove" occurrence (-0.5).',
+          developing: '2 pts — Verbatim copied sentence (15+ non-technical words: -1.5 to -2.0), extended block quote (-2.0), or multiple scientific voice deductions.',
+          unsatisfactory: '0 pts — Extensive verbatim copying or unoriginal text copied directly from sources.',
         },
       },
     ],
@@ -237,7 +251,7 @@ export const BIOS200_RUBRIC = [
     title: 'Discussion / Conclusion',
     maxPoints: 20,
     biblicalQuotesPermitted: false,
-    keyFocus: 'Thematic integration, thesis answer, specific limitations, and actionable future work',
+    keyFocus: 'Thematic integration, thesis answer, specific limitations, and concrete future work',
     criteria: [
       {
         id: 'disc_p1',
@@ -263,10 +277,10 @@ export const BIOS200_RUBRIC = [
       },
       {
         id: 'disc_p3',
-        name: 'Paragraph 3: Actionable Future Work & Take-Home',
+        name: 'Paragraph 3: Concrete Future Work & Take-Home',
         maxPoints: 5,
         tiers: {
-          exceptional: '5 pts — Proposes a specific, actionable research direction addressing the identified gap, explains what it clarifies, and ends with a memorable significance statement.',
+          exceptional: '5 pts — Proposes a specific, concrete research direction addressing the identified gap, explains what it clarifies, and ends with a strong significance statement.',
           proficient: '4 pts — Logical research direction and take-home, but connection between gap and proposed study is slightly weak.',
           developing: '2.5 pts — Broad/vague future study disconnected from the limitation, or omits a clear final take-home.',
           unsatisfactory: '0 pts — Omits future research directions or final take-home message.',
@@ -277,21 +291,21 @@ export const BIOS200_RUBRIC = [
         name: 'Synthesis Mechanics & Narrative Flow',
         maxPoints: 3,
         tiers: {
-          exceptional: '3 pts — Logical progression from high-level thematic synthesis → specific gaps → actionable future work and broad significance.',
-          proficient: '2.5 pts — Follows overall flow with minor paragraph overlap or wandering sentences.',
+          exceptional: '3 pts — Logical progression from high-level thematic synthesis → specific gaps → concrete future work and broad significance.',
+          proficient: '2.5 pts — Follows overall flow with minor paragraph overlap.',
           developing: '1.5 pts — Mixes summary, limitations, and future directions without clear progression.',
           unsatisfactory: '0 pts — Does not follow a structured synthesis progression.',
         },
       },
       {
         id: 'disc_voice',
-        name: 'Scientific Voice & Citation Integrity (No Direct Quotes)',
+        name: 'Scientific Voice & Integrity (No Direct Quotes)',
         maxPoints: 2,
         tiers: {
-          exceptional: '2 pts — Entirely original wording, formal tone, focuses on broader conclusions rather than study-by-study reporting, no direct quotes.',
-          proficient: '1.5 pts — Original wording with minor phrasing flaws; maintains scientific tone.',
-          developing: '1 pt — Informal language, repetitive phrasing, or foregrounds individual authors over synthesis.',
-          unsatisfactory: '0 pts — Contains plagiarized or copied source text or direct scientific quotes.',
+          exceptional: '2 pts — Original wording, focuses on broader conclusions rather than study-by-study reporting, zero direct quotes.',
+          proficient: '1.5 pts — Patchwriting (10–14 words: -0.5) or 1 scientific quote (-0.5).',
+          developing: '1 pt — Multiple quoted sources (-1.0 flat) or repeated voice/citation issues.',
+          unsatisfactory: '0 pts — Verbatim copied text (15+ consecutive non-technical words) or extended block quote.',
         },
       },
     ],
@@ -309,10 +323,10 @@ export const BIOS200_RUBRIC = [
         name: '3 Passages with 5-Step Framework',
         maxPoints: 9,
         tiers: {
-          exceptional: '9 pts — Applies 5-step framework to all 3 passages (biological insight → biblical truth in context → integration → spiritual significance → personal/professional response), each offering a distinct theological insight.',
+          exceptional: '9 pts — Applies 5-step framework to all 3 passages (biological insight → biblical truth → integration → spiritual significance → personal/professional response), each offering a distinct theological insight. Formal literary-genre or historical-context commentary is waived (0 pts coaching tip).',
           proficient: '7.5 pts — Applies framework to all 3 passages, with surface-level integration, generic responses, or one repeated theological insight.',
           developing: '4.5 pts — Completes only 1–2 passages, skips framework steps, or merges into one unstructured paragraph.',
-          unsatisfactory: '0 pts — Scripture-integration paragraphs are unattempted or lack biblical context.',
+          unsatisfactory: '0 pts — Scripture-integration paragraphs are unattempted or lack biblical engagement.',
         },
       },
       {
@@ -320,8 +334,8 @@ export const BIOS200_RUBRIC = [
         name: 'Final Integration Synthesis & Vocation',
         maxPoints: 5,
         tiers: {
-          exceptional: '5 pts — Synthesizes all three passages into a cohesive narrative articulating deeper understanding of God, creation, or stewardship and Christian calling/vocation.',
-          proficient: '4 pts — Concludes with synthesis but mostly re-lists themes rather than unifying them around calling/responsibility.',
+          exceptional: '5 pts — Synthesizes all three passages into a cohesive narrative articulating deeper understanding of God, creation, or stewardship and forward-looking Christian student/vocational calling (-1.0 binary check if missing).',
+          proficient: '4 pts — Concludes with synthesis but omits forward-looking personal/vocational calling (-1.0) or mostly re-lists themes.',
           developing: '2.5 pts — Brief or generic synthesis, or fails to explain impact on future academic/professional practice.',
           unsatisfactory: '0 pts — Final integration synthesis is unattempted.',
         },
@@ -339,13 +353,13 @@ export const BIOS200_RUBRIC = [
       },
       {
         id: 'fs_depth',
-        name: 'Depth, Reverent Tone & Originality (No Clichés / Proof-Texting)',
+        name: 'Tone & Originality (Biblical Quotes Permitted)',
         maxPoints: 2,
         tiers: {
-          exceptional: '2 pts — Entirely original prose with thoughtful, reverent academic and personal tone; avoids clichés and proof-texting. Biblical quotations permitted.',
-          proficient: '1.5 pts — Original wording and appropriate tone, occasionally relying on familiar Christian clichés.',
-          developing: '1 pt — Superficial claims, extensive uncontextualized verse quotes, or overly casual phrasing.',
-          unsatisfactory: '0 pts — Unoriginal/plagiarized commentary or lacks reflective effort.',
+          exceptional: '2 pts — Original prose with thoughtful, reverent tone; avoids proof-texting. Biblical quotations are permitted (0 pts).',
+          proficient: '1.5 pts — Original wording and appropriate tone with minor patchwriting (-0.5).',
+          developing: '1 pt — Superficial claims or extensive uncontextualized verse quotes without reflection.',
+          unsatisfactory: '0 pts — Unoriginal/copied commentary (15+ consecutive non-technical words) or lacks reflective effort.',
         },
       },
     ],
@@ -356,39 +370,39 @@ export const BIOS200_RUBRIC = [
     title: 'Bibliography',
     maxPoints: 20,
     biblicalQuotesPermitted: false,
-    keyFocus: 'Source count/type/recency, strict Pechenik Ch. 5 + active DOIs, Primary vs. Review distinction & mechanics',
+    keyFocus: 'Source count/authenticity (6a), Pechenik Ch. 5 + active DOIs (6b), hanging indents & alphabetization (6c)',
     criteria: [
       {
         id: 'bib_sources',
-        name: 'Source Count, Recency & Type Composition',
+        name: 'Source Count & Type Composition (6a)',
         maxPoints: 8,
         tiers: {
-          exceptional: '8 pts — ≥10 verified peer-reviewed sources within 10 years, meets primary & review minimums, zero websites/non-peer-reviewed or fabricated sources.',
-          proficient: '6.5 pts — 10 peer-reviewed sources but slightly misses primary/review distribution or includes 1 non-peer-reviewed/out-of-date source.',
-          developing: '4 pts — Only 8–9 eligible sources, substantially misses distribution, or includes multiple non-peer-reviewed/unverified sources.',
-          unsatisfactory: '0 pts — Fewer than 8 eligible sources, fabricated references, or bibliography unattempted.',
+          exceptional: '8 pts — ≥10 verified, eligible, peer-reviewed cited sources (min 5 primary, toggleable to 4; min 2 review), zero fabricated/duplicate/missing/uncited entries (-2.0 each). Borderline ~10-year-old sources = 0 pts coaching note.',
+          proficient: '6.5 pts — Meets 10 sources with minor primary/review shortfall or 1 clearly out-of-date source.',
+          developing: '4 pts — Only 8–9 eligible sources, or multiple missing/unused/duplicate/fabricated entries.',
+          unsatisfactory: '0 pts — Fewer than 8 eligible sources, multiple fabricated references, or bibliography unattempted.',
         },
       },
       {
         id: 'bib_pechenik',
-        name: 'Pechenik Ch. 5 Formatting + Active DOIs',
+        name: 'Pechenik Ch. 5 Formatting & Active DOIs (6b)',
         maxPoints: 6,
         tiers: {
-          exceptional: '6 pts — Consistently applies Pechenik Ch. 5 to every entry (Last, F.M., [and] Last, F.M. Year. Sentence-case title. Abbrev. Journal Vol(Issue): Pages. https://doi.org/...) and in-text citations.',
-          proficient: '5 pts — Follows Pechenik with minor infrequent errors in 1–2 entries.',
-          developing: '3 pts — Frequent formatting errors, inconsistent citation style, or APA/MLA bleed-through.',
+          exceptional: '6 pts — Last, F.M., and Last, F.M. Year. Sentence-case title. Journal Vol(Issue):Pages. + active https://doi.org/... link. "and" before final author required; consistent unabbreviated multi-word journals, consistent italics, colon spacing, and missing issues on article-number/volume-only journals are waived (0 pts).',
+          proficient: '5 pts — Isolated (-0.5) or single systemic (-1.0) formatting/metadata error (cap -6).',
+          developing: '3 pts — Multiple systemic formatting errors (Title Case, bare DOIs, "et al.", numbered list, wrong metadata, capitalized species epithets).',
           unsatisfactory: '0 pts — No recognizable citation format or pasted URLs without complete citation metadata.',
         },
       },
       {
         id: 'bib_mechanics',
-        name: 'Primary vs. Review Distinction & Reference-List Mechanics',
+        name: 'Reference-List Mechanics (6c)',
         maxPoints: 6,
         tiers: {
-          exceptional: '6 pts — Clearly distinguishes Primary vs. Review articles with zero errors, alphabetized by first author last name, consistent hanging indents, and zero unused/orphan citations.',
-          proficient: '5 pts — Minor classification error (1–2 entries) or minor hanging-indent/alphabetization slip.',
-          developing: '3 pts — Distinguishes only some entries, multiple misclassifications, missing hanging indents, unused references, or non-alphabetized.',
-          unsatisfactory: '0 pts — Does not distinguish article types and lacks standard reference-list formatting.',
+          exceptional: '6 pts — Alphabetized by first author last name and consistent hanging indents. Primary vs. review tagging/highlighting is waived (0 pts, optional coaching tip only).',
+          proficient: '5 pts — Clean alphabetization and hanging indents with minor layout slip.',
+          developing: '3 pts — Missing hanging indents OR alphabetical-order errors drop mechanics to Developing (3.0/6, -3.0).',
+          unsatisfactory: '0 pts — Lacks standard reference-list structure.',
         },
       },
     ],

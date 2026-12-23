@@ -1,8 +1,15 @@
 import React from 'react';
 import { X, BookOpen } from 'lucide-react';
-import { BIOS200_RUBRIC, GRADING_SCALE, TOTAL_RUBRIC_POINTS } from '../data/rubric.js';
+import {
+  BIOS200_RUBRIC,
+  GRADING_SCALE,
+  TOTAL_RUBRIC_POINTS,
+  LOCKED_GRADING_STANDARD,
+} from '../data/rubric.js';
 
 export default function RubricModal({ onClose }) {
+  const std = LOCKED_GRADING_STANDARD;
+
   return (
     <div
       className="fixed inset-0 z-50 bg-black/40 backdrop-blur-[1px] flex items-center justify-center p-4"
@@ -15,7 +22,7 @@ export default function RubricModal({ onClose }) {
           <div className="flex items-center gap-2">
             <BookOpen className="w-4 h-4 text-[#9B1C2E]" />
             <h2 id="rubric-modal-title" className="text-sm font-bold text-[#1C1F24]">
-              BIOS200 SWS Review Paper Master Rubric ({TOTAL_RUBRIC_POINTS} pts) &amp; Biola Pechenik Guide
+              BIOS 200 Locked Master Rubric ({TOTAL_RUBRIC_POINTS} pts) &amp; Grading Standard
             </h2>
           </div>
           <button
@@ -29,6 +36,11 @@ export default function RubricModal({ onClose }) {
         </div>
 
         <div className="p-5 overflow-y-auto workbench-scroll space-y-5 text-xs">
+          {/* Grading Philosophy */}
+          <div className="rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] p-3 text-[#1E3A8A] leading-relaxed">
+            <strong>Locked Standard ({std.version}):</strong> {std.philosophy}
+          </div>
+
           {/* Master Grading Scale */}
           <div>
             <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#707884] mb-2">
@@ -83,24 +95,26 @@ export default function RubricModal({ onClose }) {
             ))}
           </div>
 
-          {/* Pechenik QuickGuide Summary */}
-          <div className="rounded-xl border border-[#E3E0D7] bg-[#FAF9F6] p-3.5 space-y-1.5">
+          {/* Locked Deterministic Caps & Class-Wide Waivers */}
+          <div className="rounded-xl border border-[#E3E0D7] bg-[#FAF9F6] p-3.5 space-y-2">
             <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#707884]">
-              Biola University Pechenik QuickGuide Reference
+              Locked Deterministic Caps &amp; Class-Wide Waivers
             </h3>
             <p>
-              <strong>In-Text:</strong> 1 author <code className="font-mono-code">(Wykoff, 2002)</code> • 2 authors{' '}
-              <code className="font-mono-code">(Bassett and Zueli, 2000)</code> • 3+ authors{' '}
-              <code className="font-mono-code">(Field et al., 2005)</code>. Never use <code className="font-mono-code">&amp;</code>.
+              <strong>Turnitin 10-Word Floor:</strong> Excludes bibliographies, Scripture quotes/references, and technical/statistical terms. &lt;{std.originality.floorWords} words = 0 pts • {std.originality.patchwritingMinWords}–{std.originality.patchwritingMaxWords} words = -{std.originality.patchwritingDeduction} • {std.originality.verbatimMinWords}+ words = 0/2 Voice &amp; Originality (-1.5 to -2.0 in Body).
             </p>
             <p>
-              <strong>Journal Reference:</strong>{' '}
+              <strong>Scientific Voice Caps:</strong> Acronyms -{std.scientificVoice.acronymErrorDeduction} each (no defined-but-unused penalty; Abstract→Intro waived) • &ldquo;prove&rdquo; -{std.scientificVoice.proveSingleDeduction} once / -{std.scientificVoice.proveSystemicCap.toFixed(1)} flat paper-wide • Direct quotes -{std.scientificVoice.directQuoteSingleSource} (1 source) / -{std.scientificVoice.directQuoteMultiSourceCap.toFixed(1)} flat (2+ sources) / -{std.scientificVoice.directQuoteBlockDeduction.toFixed(1)} (block quote) • Duplicated paragraphs -{std.activeDeductions.duplicatedParagraphDeduction} • Binomial nomenclature -{std.activeDeductions.binomialNomenclatureDeduction}.
+            </p>
+            <p>
+              <strong>Pechenik &amp; Bibliography:</strong>{' '}
               <code className="font-mono-code">
-                Last, F.M., [and] Last, F.M. Year. Sentence-case title. Abbrev. Journal Name Vol(Issue): Pages. https://doi.org/...
-              </code>
+                Last, F.M., and Last, F.M. Year. Sentence-case title. Journal Vol(Issue):Pages. https://doi.org/...
+              </code>{' '}
+              (&ldquo;and&rdquo; required; consistent full multi-word journals waived; Bib 6b cap -{std.pechenik.bibFormatCap}; missing hanging indents or alphabetization = Bib 6c Developing 3.0/6; year mismatches capped -{std.pechenik.yearMismatchIsolatedDeduction}/-{std.pechenik.yearMismatchSystemicCap.toFixed(1)} in Body without double-counting).
             </p>
             <p>
-              <strong>Biological Names:</strong> Lowercase common names mid-sentence except proper nouns (<em>California sea lion</em>); italicize Latin binomials (<em>Alnus rubra</em>, <em>S. reticulata</em>).
+              <strong>Class-Wide Waivers (0 pts coaching tips only):</strong> Primary vs. review tagging/highlighting, borderline ~10-year sources, end-of-block citations within cited blocks, page-numbering glitches &amp; orphaned headings, consistent italicization &amp; colon spacing, apostrophes/US-UK/hyphenation/ordinals/conversational phrasing, prose typos (except author surnames), and Faith &amp; Science formal literary-genre/historical-context commentary.
             </p>
           </div>
         </div>

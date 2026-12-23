@@ -12,6 +12,7 @@ import {
   ExternalLink,
   ChevronDown,
   ChevronRight,
+  Info,
 } from 'lucide-react';
 import { TOTAL_RUBRIC_POINTS } from '../data/rubric.js';
 import { computeEffectiveScores, buildComplianceRows } from '../utils/exporters.js';
@@ -29,7 +30,7 @@ export default function GradingReportTab({
   onExportMarkdown,
   onOpenSettings,
 }) {
-  const [copiedFeedback, setCopiedFeedback] = useState(false);
+  const [copiedKey, setCopiedKey] = useState(null);
   const [showEmptyCategories, setShowEmptyCategories] = useState(false);
 
   const { layer2, verifications, grading, pointOverrides } = student;
@@ -37,28 +38,35 @@ export default function GradingReportTab({
   const complianceRows = buildComplianceRows(student, config);
   const cutoffYear = new Date().getFullYear() - config.recencyYears;
   const hasOverrides = Object.keys(pointOverrides || {}).length > 0;
+  const yearMismatchRefIds = new Set((layer2.crossCheck.yearMismatchPairs || []).map((p) => p.reference.id));
+  const authorTypoRefIds = new Set((layer2.crossCheck.authorTypoPairs || []).map((p) => p.reference.id));
 
   const canvasFeedback = grading?.studentFeedback?.canvasParagraph || '';
+  const canvasAllSections = eff.canvasAllSections || grading?.studentFeedback?.canvasAllSections || canvasFeedback;
 
-  const handleCopyFeedback = async () => {
+  const copyText = async (text, key) => {
     try {
-      await navigator.clipboard.writeText(canvasFeedback);
-      setCopiedFeedback(true);
-      setTimeout(() => setCopiedFeedback(false), 2000);
+      await navigator.clipboard.writeText(text);
     } catch {
       const ta = document.createElement('textarea');
-      ta.value = canvasFeedback;
+      ta.value = text;
       document.body.appendChild(ta);
       ta.select();
       document.execCommand('copy');
       document.body.removeChild(ta);
-      setCopiedFeedback(true);
-      setTimeout(() => setCopiedFeedback(false), 2000);
     }
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 2000);
   };
 
-  const totalErrorCount = ERROR_CATEGORIES.reduce(
-    (sum, c) => sum + (grading?.errorsByCategory?.[c.id]?.length || 0),
+  const totalDeductionItemCount = ERROR_CATEGORIES.reduce(
+    (sum, c) =>
+      sum +
+      (grading?.errorsByCategory?.[c.id] || []).filter((r) => (r.deduction || 0) > 0 || !r.isTip).length,
+    0,
+  );
+  const totalTipItemCount = ERROR_CATEGORIES.reduce(
+    (sum, c) => sum + (grading?.errorsByCategory?.[c.id] || []).filter((r) => r.isTip && !(r.deduction > 0)).length,
     0,
   );
 
@@ -114,7 +122,7 @@ export default function GradingReportTab({
       <div className="rounded-xl border border-[#E3E0D7] bg-[#FAF9F6] p-3.5 flex items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="text-[10px] font-bold uppercase tracking-wider text-[#707884]">
-            BIOS 200 Grading Report • {grading?.source === 'gemini_full_grade' ? 'Gemini Full Grade' : 'Deterministic Baseline'}
+            BIOS 200 Locked Standard • {grading?.source === 'gemini_full_grade' ? 'Gemini Full Grade' : 'Deterministic Baseline'}
           </div>
           <h2 className="text-base font-bold text-[#1C1F24] mt-0.5 truncate">{student.studentName}</h2>
           <div className="text-[11px] text-[#4A515B] truncate mt-0.5" title={student.paperTitle}>
@@ -146,7 +154,55 @@ export default function GradingReportTab({
         </div>
       </div>
 
-      {/* MASTER RUBRIC BREAKDOWN (TOP — Good & Missing Points per Category + Editable Overrides) */}
+      {/* SECTION SUMMARY TABLE (Possible, Earned, Deducted, Concise Rationale) */}
+      <div className="rounded-xl border border-[#E3E0D7] bg-white overflow-hidden">
+        <div className="px-3.5 py-2 bg-[#FAF9F6] border-b border-[#E3E0D7] flex items-center justify-between">
+          <h3 className="text-xs font-bold text-[#1C1F24]">Section Summary Table ({TOTAL_RUBRIC_POINTS} pts)</h3>
+          <span className="text-[10px] text-[#707884]">Clear, evident errors only</span>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-[10.5px]">
+            <thead className="bg-[#FAF9F6]/60 border-b border-[#EFECE4] text-[#707884]">
+              <tr>
+                <th className="text-left font-semibold px-2.5 py-1.5">Section</th>
+                <th className="text-right font-semibold px-1.5 py-1.5">Possible</th>
+                <th className="text-right font-semibold px-1.5 py-1.5">Earned</th>
+                <th className="text-right font-semibold px-2.5 py-1.5">Deducted</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#EFECE4]">
+              {eff.sections.map((sec, idx) => (
+                <tr key={sec.sectionId}>
+                  <td className="px-2.5 py-1.5 font-medium text-[#1C1F24]">
+                    {idx + 1}. {sec.sectionTitle}
+                  </td>
+                  <td className="px-1.5 py-1.5 text-right font-mono-code text-[#4A515B]">{sec.maxPoints}</td>
+                  <td className="px-1.5 py-1.5 text-right font-mono-code font-bold text-[#1C1F24]">
+                    {sec.effectivePoints}
+                  </td>
+                  <td
+                    className={`px-2.5 py-1.5 text-right font-mono-code font-bold ${
+                      sec.missingPoints > 0 ? 'text-[#B91C1C]' : 'text-[#15803D]'
+                    }`}
+                  >
+                    {sec.missingPoints > 0 ? `-${sec.missingPoints}` : '0'}
+                  </td>
+                </tr>
+              ))}
+              <tr className="bg-[#FAF9F6] font-bold">
+                <td className="px-2.5 py-1.5 text-[#1C1F24]">Total</td>
+                <td className="px-1.5 py-1.5 text-right font-mono-code text-[#4A515B]">{TOTAL_RUBRIC_POINTS}</td>
+                <td className="px-1.5 py-1.5 text-right font-mono-code text-[#1C1F24]">{eff.totalScore}</td>
+                <td className="px-2.5 py-1.5 text-right font-mono-code text-[#B91C1C]">
+                  {eff.totalDeductions > 0 ? `-${eff.totalDeductions}` : '0'}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* MASTER RUBRIC BREAKDOWN (Good, Point Deductions, No-Penalty Coaching Tips + Editable Overrides) */}
       <div id="master-rubric-breakdown" className="rounded-xl border border-[#E3E0D7] bg-white overflow-hidden">
         <div className="px-3.5 py-2.5 bg-[#FAF9F6] border-b border-[#E3E0D7] flex items-center justify-between gap-2">
           <div>
@@ -154,7 +210,7 @@ export default function GradingReportTab({
               Master Rubric Breakdown ({TOTAL_RUBRIC_POINTS} pts)
             </h3>
             <p className="text-[10.5px] text-[#707884]">
-              Strengths, point deductions, and editable instructor overrides by section
+              Strengths, point deductions, no-penalty tips, and editable overrides by section
             </p>
           </div>
           {hasOverrides && (
@@ -172,6 +228,7 @@ export default function GradingReportTab({
         <div className="divide-y divide-[#EFECE4]">
           {eff.sections.map((sec, idx) => {
             const hasIssues = sec.missingPoints > 0 || (sec.deductionReasons?.length || 0) > 0;
+            const hasTips = (sec.coachingTips?.length || 0) > 0;
             const overrideDelta = sec.isOverridden
               ? Math.round((sec.effectivePoints - sec.originalEarnedPoints) * 2) / 2
               : 0;
@@ -235,13 +292,13 @@ export default function GradingReportTab({
                   </div>
                 )}
 
-                {/* Bad (Why Points Were Deducted) */}
+                {/* Point Deductions */}
                 {hasIssues ? (
                   <div className="rounded-lg bg-[#FEF2F2]/75 border border-[#FECACA] px-2.5 py-2 space-y-1">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-[#991B1B]">
                         <XCircle className="w-3 h-3 shrink-0" />
-                        Needs Work / Why Points Are Missing
+                        Point Deductions
                       </div>
                       {sec.wasCapped && (
                         <span className="text-[10px] font-medium text-[#991B1B]">
@@ -290,6 +347,21 @@ export default function GradingReportTab({
                       : '.'}
                   </div>
                 )}
+
+                {/* No-Penalty Coaching Tips (0 pts) */}
+                {hasTips && (
+                  <div className="rounded-lg bg-[#EFF6FF]/75 border border-[#BFDBFE] px-2.5 py-2 space-y-1">
+                    <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-[#1E40AF]">
+                      <Info className="w-3 h-3 shrink-0" />
+                      No-Penalty Coaching Tips (0 pts)
+                    </div>
+                    <ul className="space-y-0.5 text-[11px] text-[#1E3A8A] leading-snug list-disc pl-4">
+                      {sec.coachingTips.map((tip, tIdx) => (
+                        <li key={tIdx}>{tip}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </div>
             );
           })}
@@ -313,6 +385,7 @@ export default function GradingReportTab({
             <tbody className="divide-y divide-[#EFECE4]">
               {complianceRows.map((row, idx) => {
                 const isPass = row.status === 'Pass';
+                const isTip = /tip/i.test(row.status);
                 const isWarn = /review|issues|out of date/i.test(row.status);
                 return (
                   <tr key={idx}>
@@ -323,9 +396,11 @@ export default function GradingReportTab({
                         className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-bold ${
                           isPass
                             ? 'bg-[#DCFCE7] text-[#166534]'
-                            : isWarn
-                              ? 'bg-[#FEF3C7] text-[#92400E]'
-                              : 'bg-[#FEE2E2] text-[#991B1B]'
+                            : isTip
+                              ? 'bg-[#DBEAFE] text-[#1E40AF]'
+                              : isWarn
+                                ? 'bg-[#FEF3C7] text-[#92400E]'
+                                : 'bg-[#FEE2E2] text-[#991B1B]'
                         }`}
                       >
                         {row.status}
@@ -361,9 +436,12 @@ export default function GradingReportTab({
             <tbody className="divide-y divide-[#EFECE4]">
               {layer2.references.map((ref) => {
                 const v = verifications?.[ref.id];
-                const cited = (layer2.crossCheck.refUsageCounts[ref.id] || 0) > 0;
+                const exactCited = (layer2.crossCheck.refUsageCounts[ref.id] || 0) > 0;
+                const citedViaYear = !exactCited && yearMismatchRefIds.has(ref.id);
+                const citedViaTypo = !exactCited && authorTypoRefIds.has(ref.id);
                 const yr = v?.verifiedRecord?.year || ref.year;
                 const within10 = yr ? yr >= cutoffYear : false;
+                const isBorderline = !within10 && Boolean(v?.isBorderlineRecency || (yr && yr === cutoffYear - 1));
                 const existsText = !v
                   ? 'Pending'
                   : v.status === VERIFICATION_STATUS.VERIFIED || v.status === VERIFICATION_STATUS.OUT_OF_DATE
@@ -421,13 +499,37 @@ export default function GradingReportTab({
                         : v?.inferredArticleKind || '—'}
                     </td>
                     <td className="px-1.5 py-1.5 text-center font-mono-code">
-                      <span className={within10 ? 'text-[#15803D]' : 'text-[#B91C1C] font-bold'}>
-                        {within10 ? 'Yes' : 'No'}
+                      <span
+                        className={
+                          within10
+                            ? 'text-[#15803D]'
+                            : isBorderline
+                              ? 'text-[#1E40AF] font-semibold'
+                              : 'text-[#B91C1C] font-bold'
+                        }
+                        title={isBorderline ? 'Borderline ~10-year source (0 pts tip, still counted)' : undefined}
+                      >
+                        {within10 ? 'Yes' : isBorderline ? 'Tip' : 'No'}
                       </span>
                     </td>
                     <td className="px-1.5 py-1.5 text-center font-mono-code">
-                      <span className={cited ? 'text-[#15803D]' : 'text-[#B91C1C] font-bold'}>
-                        {cited ? 'Yes' : 'No'}
+                      <span
+                        className={
+                          exactCited
+                            ? 'text-[#15803D]'
+                            : citedViaYear || citedViaTypo
+                              ? 'text-[#B45309] font-semibold'
+                              : 'text-[#B91C1C] font-bold'
+                        }
+                        title={
+                          citedViaYear
+                            ? 'Cited with mismatched year (reconciled; still counted)'
+                            : citedViaTypo
+                              ? 'Cited with misspelled surname (reconciled; still counted)'
+                              : undefined
+                        }
+                      >
+                        {exactCited ? 'Yes' : citedViaYear ? 'Yr*' : citedViaTypo ? 'Typo*' : 'No'}
                       </span>
                     </td>
                   </tr>
@@ -438,11 +540,12 @@ export default function GradingReportTab({
         </div>
       </div>
 
-      {/* SECTION C: Detailed Error List (11 Exact Categories) */}
+      {/* SECTION C: Detailed Error List (11 Exact Categories — Point Deductions vs. Tips) */}
       <div className="rounded-xl border border-[#E3E0D7] bg-white overflow-hidden">
         <div className="px-3.5 py-2 bg-[#FAF9F6] border-b border-[#E3E0D7] flex items-center justify-between">
           <h3 className="text-xs font-bold text-[#1C1F24]">
-            C. Detailed Error List ({totalErrorCount} item{totalErrorCount === 1 ? '' : 's'} across 11 categories)
+            C. Detailed Error &amp; Tip List ({totalDeductionItemCount} error{totalDeductionItemCount === 1 ? '' : 's'}
+            {totalTipItemCount > 0 ? `, ${totalTipItemCount} tip${totalTipItemCount === 1 ? '' : 's'}` : ''})
           </h3>
           <button
             type="button"
@@ -458,6 +561,7 @@ export default function GradingReportTab({
           {ERROR_CATEGORIES.map((cat) => {
             const rows = grading?.errorsByCategory?.[cat.id] || [];
             if (rows.length === 0 && !showEmptyCategories) return null;
+            const activeCount = rows.filter((r) => (r.deduction || 0) > 0 || !r.isTip).length;
             return (
               <div key={cat.id} className="p-3 space-y-1.5">
                 <div className="flex items-center justify-between">
@@ -468,10 +572,12 @@ export default function GradingReportTab({
                     className={`px-1.5 py-0.5 rounded text-[10px] font-mono-code font-bold ${
                       rows.length === 0
                         ? 'bg-[#F0FDF4] text-[#15803D]'
-                        : 'bg-[#FEF2F2] text-[#B91C1C]'
+                        : activeCount === 0
+                          ? 'bg-[#DBEAFE] text-[#1E40AF]'
+                          : 'bg-[#FEF2F2] text-[#B91C1C]'
                     }`}
                   >
-                    {rows.length}
+                    {activeCount === 0 && rows.length > 0 ? `${rows.length} tip` : rows.length}
                   </span>
                 </div>
 
@@ -479,38 +585,49 @@ export default function GradingReportTab({
                   <p className="text-[11px] text-[#15803D]">No errors identified in this category.</p>
                 ) : (
                   <div className="space-y-1.5">
-                    {rows.map((r, i) => (
-                      <div
-                        key={i}
-                        className="p-2 rounded-lg bg-[#FAF9F6] border border-[#E7E4DC] text-[11px] space-y-0.5"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-semibold text-[#4A515B]">{r.location}</span>
-                          {r.deduction > 0 && (
-                            <span className="font-mono-code font-bold text-[#B91C1C]">
-                              -{r.deduction} pt
-                            </span>
+                    {rows.map((r, i) => {
+                      const isTipOnly = Boolean(r.isTip && !(r.deduction > 0));
+                      return (
+                        <div
+                          key={i}
+                          className={`p-2 rounded-lg border text-[11px] space-y-0.5 ${
+                            isTipOnly
+                              ? 'bg-[#EFF6FF]/60 border-[#BFDBFE]'
+                              : 'bg-[#FAF9F6] border-[#E7E4DC]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-[#4A515B]">{r.location}</span>
+                            {r.deduction > 0 ? (
+                              <span className="font-mono-code font-bold text-[#B91C1C]">
+                                -{r.deduction} pt
+                              </span>
+                            ) : isTipOnly ? (
+                              <span className="px-1.5 py-0.2 rounded bg-white border border-[#BFDBFE] font-mono-code text-[10px] font-semibold text-[#1E40AF]">
+                                Tip (0 pts)
+                              </span>
+                            ) : null}
+                          </div>
+                          {r.original && (
+                            <div className="font-mono-code text-[10.5px] text-[#7A1322] bg-white px-1.5 py-0.5 rounded border border-[#EFECE4] break-words">
+                              {r.original}
+                            </div>
+                          )}
+                          <div className="text-[#1C1F24] leading-snug">{r.explanation}</div>
+                          {r.correction && (
+                            <div className="text-[#166534] leading-snug">
+                              <strong>Fix:</strong> {r.correction}
+                            </div>
                           )}
                         </div>
-                        {r.original && (
-                          <div className="font-mono-code text-[10.5px] text-[#7A1322] bg-white px-1.5 py-0.5 rounded border border-[#EFECE4] break-words">
-                            {r.original}
-                          </div>
-                        )}
-                        <div className="text-[#1C1F24] leading-snug">{r.explanation}</div>
-                        {r.correction && (
-                          <div className="text-[#166534] leading-snug">
-                            <strong>Fix:</strong> {r.correction}
-                          </div>
-                        )}
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
             );
           })}
-          {totalErrorCount === 0 && !showEmptyCategories && (
+          {totalDeductionItemCount === 0 && totalTipItemCount === 0 && !showEmptyCategories && (
             <div className="p-3.5 text-xs text-[#15803D]">
               No errors identified across all 11 categories.
             </div>
@@ -518,7 +635,7 @@ export default function GradingReportTab({
         </div>
       </div>
 
-      {/* SECTION D: Final Point Deduction Summary (14 rows) + Editable Rubric Overrides */}
+      {/* SECTION D: Final Point Deduction Summary */}
       <div className="rounded-xl border border-[#E3E0D7] bg-white overflow-hidden">
         <div className="px-3.5 py-2 bg-[#FAF9F6] border-b border-[#E3E0D7]">
           <h3 className="text-xs font-bold text-[#1C1F24]">D. Final Point Deduction Summary</h3>
@@ -567,34 +684,93 @@ export default function GradingReportTab({
         </div>
       </div>
 
-      {/* SECTION E: Student-Facing Feedback (Canvas-Ready Paragraph) */}
+      {/* SECTION E: Ready-to-Paste Canvas Feedback Per Section (Deductions vs. No-Penalty Coaching Tips) */}
       <div className="rounded-xl border border-[#E3E0D7] bg-white overflow-hidden">
-        <div className="px-3.5 py-2.5 bg-[#FAF9F6] border-b border-[#E3E0D7] flex items-center justify-between">
-          <h3 className="text-xs font-bold text-[#1C1F24]">
-            E. Student-Facing Feedback (Canvas-Ready)
-          </h3>
+        <div className="px-3.5 py-2.5 bg-[#FAF9F6] border-b border-[#E3E0D7] flex items-center justify-between gap-2">
+          <div>
+            <h3 className="text-xs font-bold text-[#1C1F24]">
+              E. Ready-to-Paste Canvas Feedback (By Section)
+            </h3>
+            <p className="text-[10px] text-[#707884]">
+              Separates point deductions from 0-pt coaching tips for each rubric section
+            </p>
+          </div>
           <button
-            id="btn-copy-student-feedback"
+            id="btn-copy-all-canvas-sections"
             type="button"
-            onClick={handleCopyFeedback}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold bg-white hover:bg-[#EFECE4] text-[#1C1F24] border border-[#D8D4C9] transition-colors cursor-pointer"
+            onClick={() => copyText(canvasAllSections, 'all_sections')}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold bg-[#9B1C2E] hover:bg-[#7A1322] text-white transition-colors cursor-pointer shrink-0"
           >
-            {copiedFeedback ? (
+            {copiedKey === 'all_sections' ? (
               <>
-                <Check className="w-3 h-3 text-[#15803D]" />
-                Copied!
+                <Check className="w-3 h-3" />
+                Copied All!
               </>
             ) : (
               <>
                 <Copy className="w-3 h-3" />
-                Copy Canvas Feedback
+                Copy All Sections
               </>
             )}
           </button>
         </div>
 
-        <div className="p-3.5 text-xs text-[#2B3038] leading-relaxed">
-          {canvasFeedback}
+        <div className="divide-y divide-[#EFECE4]">
+          {eff.sections.map((sec) => (
+            <div key={sec.sectionId} className="p-3 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold text-[#1C1F24]">
+                  {sec.sectionTitle} ({sec.effectivePoints} / {sec.maxPoints})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => copyText(sec.canvasFeedback, `sec-${sec.sectionId}`)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] font-semibold bg-white hover:bg-[#EFECE4] text-[#1C1F24] border border-[#D8D4C9] transition-colors cursor-pointer"
+                >
+                  {copiedKey === `sec-${sec.sectionId}` ? (
+                    <>
+                      <Check className="w-3 h-3 text-[#15803D]" />
+                      Copied
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3 h-3" />
+                      Copy
+                    </>
+                  )}
+                </button>
+              </div>
+              <pre className="whitespace-pre-wrap font-sans text-[11px] text-[#2B3038] bg-[#FAF9F6] border border-[#E7E4DC] rounded-lg p-2.5 leading-relaxed">
+                {sec.canvasFeedback}
+              </pre>
+            </div>
+          ))}
+
+          {/* Overall Summary Paragraph */}
+          <div className="p-3 space-y-1.5 bg-[#FAF9F6]/50">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-bold text-[#1C1F24]">Overall Summary Paragraph</span>
+              <button
+                id="btn-copy-student-feedback"
+                type="button"
+                onClick={() => copyText(canvasFeedback, 'summary')}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] font-semibold bg-white hover:bg-[#EFECE4] text-[#1C1F24] border border-[#D8D4C9] transition-colors cursor-pointer"
+              >
+                {copiedKey === 'summary' ? (
+                  <>
+                    <Check className="w-3 h-3 text-[#15803D]" />
+                    Copied!
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3 h-3" />
+                    Copy Summary
+                  </>
+                )}
+              </button>
+            </div>
+            <div className="text-xs text-[#2B3038] leading-relaxed">{canvasFeedback}</div>
+          </div>
         </div>
       </div>
     </div>

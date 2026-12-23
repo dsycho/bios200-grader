@@ -3,6 +3,8 @@
  * Rate-limited to max 3 concurrent requests directly from the browser.
  */
 
+import { LOCKED_GRADING_STANDARD } from '../data/gradingStandard.js';
+
 export const VERIFICATION_STATUS = {
   VERIFIED: 'Verified',
   OUT_OF_DATE: 'Verified — Out of Date',
@@ -341,10 +343,16 @@ export function classifyVerificationResult(
     discrepancies.push(`Source type "${record.type}" may not be a peer-reviewed journal article.`);
   }
 
-  // Check 10-year recency window (borderline = 1 year past cutoff, e.g., 2016 in 2027 -> 0 pts tip)
+  // Check 10-year recency window (borderline = within grace years past cutoff -> 0 pts coaching note)
   const effectiveYear = record.year || ref.year;
   const isWithinRecency = effectiveYear ? effectiveYear >= cutoffYear : true;
-  const isBorderlineRecency = Boolean(effectiveYear && effectiveYear === cutoffYear - 1);
+  const graceYears = LOCKED_GRADING_STANDARD.pechenik.borderlineRecencyGraceYears ?? 1;
+  const isBorderlineRecency = Boolean(
+    LOCKED_GRADING_STANDARD.waivers.borderlineRecencySources &&
+      effectiveYear &&
+      effectiveYear < cutoffYear &&
+      effectiveYear >= cutoffYear - graceYears,
+  );
 
   if (!isWithinRecency) {
     return {

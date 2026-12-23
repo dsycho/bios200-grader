@@ -52,8 +52,8 @@ function analyzePaperRecord(rawPaper, config, existingState = {}) {
   const enrichedPaper = { ...rawPaper, paperTitle };
 
   const layer1 = runLayer1Analysis(enrichedPaper, config, manualSplitIndex);
-  const layer2 = runLayer2Analysis(layer1);
-  const writingConsistency = runWritingConsistencyAnalysis(layer1, layer2);
+  const layer2 = runLayer2Analysis(layer1, config);
+  const writingConsistency = runWritingConsistencyAnalysis(layer1, layer2, config);
   const stylometry = runStylometryAnalysis(layer1, layer2, verifications, writingConsistency);
   const baseline = computeDeterministicBaseline(
     enrichedPaper,

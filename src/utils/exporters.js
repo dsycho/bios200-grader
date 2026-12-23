@@ -3,9 +3,13 @@
  * and Batch CSV Gradebook.
  */
 
-import { TOTAL_RUBRIC_POINTS, getLetterGrade } from '../data/rubric.js';
+import { TOTAL_RUBRIC_POINTS, getLetterGrade, sanitizeParagraphTerms } from '../data/rubric.js';
 import { VERIFICATION_STATUS } from './sourceVerifier.js';
-import { ERROR_CATEGORIES } from './geminiGrader.js';
+import {
+  ERROR_CATEGORIES,
+  formatSectionCanvasFeedback,
+  buildAllSectionsCanvasFeedback,
+} from './geminiGrader.js';
 
 export function computeEffectiveScores(grading, pointOverrides = {}) {
   if (!grading) {
@@ -26,12 +30,34 @@ export function computeEffectiveScores(grading, pointOverrides = {}) {
       : s.earnedPoints;
     const effectivePoints = Math.round(effective * 2) / 2;
     const missingPoints = Math.round(Math.max(0, s.maxPoints - effectivePoints) * 2) / 2;
+    const isOverridden = hasOverride && effectivePoints !== s.earnedPoints;
+    const canvasFeedback = isOverridden
+      ? formatSectionCanvasFeedback({
+          sectionTitle: s.sectionTitle,
+          earnedPoints: effectivePoints,
+          maxPoints: s.maxPoints,
+          strengths: s.strengths,
+          deductionReasons: s.deductionReasons,
+          coachingTips: s.coachingTips,
+          rationale: s.rationale,
+        })
+      : s.canvasFeedback ||
+        formatSectionCanvasFeedback({
+          sectionTitle: s.sectionTitle,
+          earnedPoints: effectivePoints,
+          maxPoints: s.maxPoints,
+          strengths: s.strengths,
+          deductionReasons: s.deductionReasons,
+          coachingTips: s.coachingTips,
+          rationale: s.rationale,
+        });
     return {
       ...s,
       effectivePoints,
       missingPoints,
-      isOverridden: hasOverride && effectivePoints !== s.earnedPoints,
+      isOverridden,
       originalEarnedPoints: s.earnedPoints,
+      canvasFeedback,
     };
   });
   const totalScore = Math.round(sections.reduce((acc, s) => acc + s.effectivePoints, 0) * 2) / 2;
@@ -44,6 +70,7 @@ export function computeEffectiveScores(grading, pointOverrides = {}) {
     percentage: grade.pct,
     letterGrade: grade.letter,
     gradeLabel: grade.label,
+    canvasAllSections: buildAllSectionsCanvasFeedback(sections, totalScore, grade.pct, grade.letter),
   };
 }
 
@@ -130,7 +157,7 @@ export function buildComplianceRows(student, config) {
 }
 
 function escMd(s) {
-  return String(s ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ').trim();
+  return sanitizeParagraphTerms(String(s ?? '')).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ').trim();
 }
 
 export function generateStudentMarkdownReport(student, config) {
@@ -138,6 +165,8 @@ export function generateStudentMarkdownReport(student, config) {
   const eff = computeEffectiveScores(grading, pointOverrides);
   const complianceRows = buildComplianceRows(student, config);
   const cutoffYear = new Date().getFullYear() - config.recencyYears;
+  const yearMismatchRefIds = new Set((layer2.crossCheck.yearMismatchPairs || []).map((p) => p.reference.id));
+  const authorTypoRefIds = new Set((layer2.crossCheck.authorTypoPairs || []).map((p) => p.reference.id));
 
   const lines = [
     `# BIOS 200 – Final Review Paper Grading Report`,
@@ -148,11 +177,11 @@ export function generateStudentMarkdownReport(student, config) {
     '',
     `## Master Rubric Section Breakdown (140 pts)`,
     '',
-    '| Section | Score | Good (Strengths) | Missing Points & Issues |',
-    '|---|---:|---|---|',
+    '| Section | Possible | Earned | Deducted | Concise Zero-Pushback Rationale |',
+    '|---|---:|---:|---:|---|',
     ...eff.sections.map((sec, idx) => {
-      const goodText = sec.strengths?.length ? sec.strengths.join(' ') : '—';
-      const badText =
+      const deductedLabel = sec.missingPoints > 0 ? `-${sec.missingPoints}` : '0';
+      const rationaleText =
         sec.deductionReasons?.length > 0
           ? sec.deductionReasons
               .map((r) => `${r.category}${r.points ? ` (-${r.points})` : ''}: ${r.explanation}`)
@@ -161,9 +190,12 @@ export function generateStudentMarkdownReport(student, config) {
             ? sec.isOverridden
               ? `Manual instructor adjustment (-${sec.missingPoints} pts)`
               : sec.rationale || `-${sec.missingPoints} pts`
-            : 'No points deducted';
-      return `| ${idx + 1}. ${escMd(sec.sectionTitle)} | ${sec.effectivePoints} / ${sec.maxPoints} | ${escMd(goodText)} | ${escMd(badText)} |`;
+            : sec.strengths?.length
+              ? `No points deducted. ${sec.strengths.join(' ')}`
+              : 'No points deducted.';
+      return `| ${idx + 1}. ${escMd(sec.sectionTitle)} | ${sec.maxPoints} | ${sec.effectivePoints} | ${deductedLabel} | ${escMd(rationaleText)} |`;
     }),
+    `| **Total** | **${TOTAL_RUBRIC_POINTS}** | **${eff.totalScore}** | **${eff.totalDeductions > 0 ? `-${eff.totalDeductions}` : '0'}** | **${eff.percentage}% — ${eff.letterGrade}** |`,
     '',
     `## A. Overall Assignment Compliance`,
     '',
@@ -177,7 +209,14 @@ export function generateStudentMarkdownReport(student, config) {
     '|---|---|---|---|---|---|---|',
     ...layer2.references.map((ref) => {
       const v = verifications?.[ref.id];
-      const cited = (layer2.crossCheck.refUsageCounts[ref.id] || 0) > 0;
+      const exactCited = (layer2.crossCheck.refUsageCounts[ref.id] || 0) > 0;
+      const citedLabel = exactCited
+        ? 'Yes'
+        : yearMismatchRefIds.has(ref.id)
+          ? 'Yes (year mismatch)'
+          : authorTypoRefIds.has(ref.id)
+            ? 'Yes (author typo)'
+            : 'No (Unused)';
       const existsLabel = !v
         ? 'Not yet verified'
         : v.status === VERIFICATION_STATUS.FABRICATED
@@ -201,14 +240,20 @@ export function generateStudentMarkdownReport(student, config) {
           ? `${ref.declaredType}${v?.inferredArticleKind && v.inferredArticleKind !== ref.declaredType ? ` (indexed: ${v.inferredArticleKind})` : ''}`
           : v?.inferredArticleKind || 'Unspecified';
       const yr = v?.verifiedRecord?.year || ref.year;
-      const recencyLabel = yr ? (yr >= cutoffYear ? `Yes (${yr})` : `No (${yr})`) : 'Unknown';
+      const recencyLabel = yr
+        ? yr >= cutoffYear
+          ? `Yes (${yr})`
+          : v?.isBorderlineRecency || yr === cutoffYear - 1
+            ? `Borderline (${yr}, 0 pts tip)`
+            : `No (${yr})`
+        : 'Unknown';
       const doiLink = ref.doi ? ` [DOI](https://doi.org/${ref.doi})` : '';
       const errList = [
         ...(v?.discrepancies || []),
         ...(ref.errors || []),
         ...(ref.duplicateDoiNote ? [ref.duplicateDoiNote] : []),
       ];
-      return `| ${escMd(`${ref.firstAuthorLast || ref.id} (${ref.year || 'n.d.'})`)}${doiLink} | ${escMd(existsLabel)} | ${escMd(peerLabel)} | ${escMd(typeLabel)} | ${escMd(recencyLabel)} | ${cited ? 'Yes' : 'No (Unused)'} | ${escMd(errList.length ? errList.join('; ') : 'None')} |`;
+      return `| ${escMd(`${ref.firstAuthorLast || ref.id} (${ref.year || 'n.d.'})`)}${doiLink} | ${escMd(existsLabel)} | ${escMd(peerLabel)} | ${escMd(typeLabel)} | ${escMd(recencyLabel)} | ${escMd(citedLabel)} | ${escMd(errList.length ? errList.join('; ') : 'None')} |`;
     }),
     '',
     `## C. Detailed Error List`,
@@ -226,8 +271,9 @@ export function generateStudentMarkdownReport(student, config) {
       lines.push('| Location | Student\'s original wording or entry | Error and explanation | Suggested correction | Deduction |');
       lines.push('|---|---|---|---|---:|');
       for (const r of rows) {
+        const dedLabel = r.deduction ? `-${r.deduction}` : r.isTip ? '0 (Tip)' : '0';
         lines.push(
-          `| ${escMd(r.location)} | ${escMd(r.original)} | ${escMd(r.explanation)} | ${escMd(r.correction)} | ${r.deduction ? `-${r.deduction}` : '0'} |`,
+          `| ${escMd(r.location)} | ${escMd(r.original)} | ${escMd(r.explanation)} | ${escMd(r.correction)} | ${dedLabel} |`,
         );
       }
       lines.push('');
@@ -245,9 +291,17 @@ export function generateStudentMarkdownReport(student, config) {
   lines.push(`| **Final score** | **${eff.totalScore} / ${TOTAL_RUBRIC_POINTS}** | Letter grade: **${eff.letterGrade}** (${eff.gradeLabel}) |`);
   lines.push(`| **Final percentage** | **${eff.percentage}%** | |`);
   lines.push('');
-  lines.push(`## E. Student-Facing Feedback`);
+  lines.push(`## E. Student-Facing Feedback (Ready-to-Paste Canvas Feedback by Section)`);
   lines.push('');
-  lines.push(grading?.studentFeedback?.canvasParagraph || '');
+  for (const sec of eff.sections) {
+    lines.push(`### ${sec.sectionTitle} (${sec.effectivePoints} / ${sec.maxPoints})`);
+    lines.push('');
+    lines.push(sec.canvasFeedback);
+    lines.push('');
+  }
+  lines.push('### Overall Summary Paragraph');
+  lines.push('');
+  lines.push(sanitizeParagraphTerms(grading?.studentFeedback?.canvasParagraph || ''));
   lines.push('');
 
   return lines.join('\n');
@@ -311,7 +365,9 @@ export function generateBatchCsv(students, config) {
     const eff = computeEffectiveScores(st.grading, st.pointOverrides);
     const secMap = Object.fromEntries(eff.sections.map((s) => [s.sectionId, s.effectivePoints]));
     const sc = st.grading?.sourceCounts || {};
-    const fb = st.grading?.studentFeedback?.canvasParagraph || '';
+    const fb = sanitizeParagraphTerms(st.grading?.studentFeedback?.canvasParagraph || '');
+    const trulyUnusedCount = (st.layer2.crossCheck.trulyUnusedReferences ?? st.layer2.crossCheck.unusedReferences).length;
+    const trulyOrphanCount = (st.layer2.crossCheck.trulyOrphanCitations ?? st.layer2.crossCheck.orphanCitations).length;
 
     return [
       st.studentName,
@@ -323,8 +379,8 @@ export function generateBatchCsv(students, config) {
       sc.eligiblePeerReviewed ?? 0,
       sc.primary ?? 0,
       sc.review ?? 0,
-      st.layer2.crossCheck.unusedReferences.length,
-      st.layer2.crossCheck.orphanCitations.length,
+      trulyUnusedCount,
+      trulyOrphanCount,
       (st.layer2.duplicateReferences || []).length,
       st.layer2.totalPechenikErrors,
       st.layer1.quotes.scientificQuotes.length,

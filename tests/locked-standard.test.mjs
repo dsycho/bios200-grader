@@ -37,8 +37,8 @@ function runFullPipeline(paragraphs, { verifications = {}, config = DEFAULT_CONF
     metadata: { fileType: 'docx' },
   };
   const l1 = runLayer1Analysis(paper, config);
-  const l2 = runLayer2Analysis(l1);
-  const wc = runWritingConsistencyAnalysis(l1, l2);
+  const l2 = runLayer2Analysis(l1, config);
+  const wc = runWritingConsistencyAnalysis(l1, l2, config);
   const stylo = runStylometryAnalysis(l1, l2, verifications, wc);
   const baseline = computeDeterministicBaseline(paper, l1, l2, verifications, stylo, config, wc);
   return { paper, l1, l2, wc, stylo, baseline };
@@ -618,5 +618,168 @@ test('13. In-text Pechenik nuances: systemic missing comma = -0.5 flat, et. Al /
   assert.equal(authorTypoRun.baseline.deductionSummary.find((r) => r.id === 'unused_missing_refs').points, 0);
   assert.equal(authorTypoRun.baseline.sourceCounts.eligiblePeerReviewed, 3);
 });
+
+test('14. Runtime grading standard config drives deterministic caps and waivers (not just prompt text)', async () => {
+  const { LOCKED_GRADING_STANDARD, sanitizeParagraphTerms } = await import('../src/data/rubric.js');
+  assert.equal(LOCKED_GRADING_STANDARD.totalPoints, 140);
+  assert.equal(LOCKED_GRADING_STANDARD.defaults.minPrimary, 5);
+  assert.equal(LOCKED_GRADING_STANDARD.originality.floorWords, 10);
+  assert.equal(LOCKED_GRADING_STANDARD.waivers.primaryVsReviewTagging, true);
+
+  // Overriding a waiver in runtime config immediately changes deterministic scoring (proves runtime wiring)
+  const strictConfig = {
+    ...DEFAULT_CONFIG,
+    standard: {
+      waivers: { primaryVsReviewTagging: false },
+      scientificVoice: { proveSingleDeduction: 1.5 },
+    },
+  };
+  const strictRun = runFullPipeline(
+    [
+      { text: 'Body', isHeading: true },
+      'These findings prove the hypothesis (Adams and Lee, 2023).',
+      { text: 'Bibliography', isHeading: true },
+      VALID_REF('Adams', 2023),
+    ],
+    { config: strictConfig },
+  );
+  assert.equal(strictRun.baseline.deductionSummary.find((r) => r.id === 'article_type_distinction').points, 2);
+  assert.equal(strictRun.baseline.deductionSummary.find((r) => r.id === 'scientific_accuracy').points, 1.5);
+
+  // "prove" snippet/excerpt must never be undefined
+  const proveRow = strictRun.baseline.errorsByCategory.scientific_accuracy[0];
+  assert.ok(!proveRow.original.includes('undefined'), `Expected clean snippet, got: ${proveRow.original}`);
+  assert.ok(strictRun.baseline.scientificAccuracyFindings[0].claimPassage.includes('prove'));
+
+  // Paragraph spelling sanitizer converts Para / ¶ to Paragraph / Paragraphs
+  assert.equal(sanitizeParagraphTerms('Check Para 2 and Paras 3-4 (¶5).'), 'Check Paragraph 2 and Paragraphs 3-4 (Paragraph 5).');
+});
+
+test('15. Section 8 required output format: Section Summary Table & per-section Canvas feedback separating deductions from 0-pt tips', async () => {
+  const { normalizeGeminiResponse } = await import('../src/utils/geminiGrader.js');
+  const { generateStudentMarkdownReport, generateBatchCsv } = await import('../src/utils/exporters.js');
+
+  const { paper, l1, l2, wc, stylo, baseline } = runFullPipeline([
+    { text: 'Abstract', isHeading: true },
+    'Microbial signaling affects immune outcomes in recent studies (Adams and Lee, 2022).',
+    { text: 'Introduction', isHeading: true },
+    'Patients experienced inflamation in early cohorts (Adams and Lee, 2022).',
+    { text: 'Theme 1: Mechanisms', isHeading: true },
+    'Dietary fiber shifts gut metabolites across rodent models (Adams and Lee, 2022).',
+    { text: 'Discussion', isHeading: true },
+    'Limitations include short observation windows and small cohort sizes.',
+    { text: 'Faith and Science Integration', isHeading: true },
+    'Psalm 139:14 calls believers to humility and stewardship in future scientific vocations.',
+    { text: 'Bibliography', isHeading: true },
+    VALID_REF('Adams', 2023, 'Cell Metabolism', 'Metabolic signaling in immune cells', '001'),
+  ]);
+
+  // Baseline produces per-section Canvas feedback with explicit Point Deductions vs. No-Penalty Coaching Tips (0 pts)
+  assert.equal(baseline.rubricScores.length, 6);
+  assert.equal(baseline.studentFeedback.sectionFeedback.length, 6);
+  assert.ok(baseline.studentFeedback.canvasAllSections.includes('Overall Score:'));
+  assert.ok(baseline.studentFeedback.canvasAllSections.includes('Point Deductions:'));
+  assert.ok(baseline.studentFeedback.canvasAllSections.includes('No-Penalty Coaching Tips (0 pts):'));
+
+  // Introduction prose typo ("inflamation") is routed as a 0-pt coaching tip, NOT a point deduction
+  const introSec = baseline.rubricScores.find((s) => s.sectionId === 'introduction');
+  assert.equal(introSec.missingPoints, 0);
+  assert.ok(introSec.coachingTips.some((t) => /inflamation/i.test(t)));
+  assert.ok(introSec.canvasFeedback.includes('Point Deductions: None (0 pts deducted).'));
+  assert.ok(introSec.canvasFeedback.includes('No-Penalty Coaching Tips (0 pts):'));
+
+  // Bibliography gets Primary/Review waiver tip (0 pts) and consistent full journal tip (0 pts)
+  const bibSec = baseline.rubricScores.find((s) => s.sectionId === 'bibliography');
+  assert.ok(bibSec.coachingTips.some((t) => /Primary Research Articles/i.test(t)));
+
+  // Markdown export includes Section 8 table headers (Possible | Earned | Deducted) & per-section Canvas feedback & reconciled citation
+  const studentObj = { ...paper, layer1: l1, layer2: l2, verifications: {}, stylometry: stylo, writingConsistency: wc, grading: baseline, pointOverrides: {} };
+  const md = generateStudentMarkdownReport(studentObj, DEFAULT_CONFIG);
+  assert.ok(md.includes('| Section | Possible | Earned | Deducted | Concise Zero-Pushback Rationale |'));
+  assert.ok(md.includes('Ready-to-Paste Canvas Feedback by Section'));
+  assert.ok(md.includes('Yes (year mismatch)'));
+
+  // CSV uses trulyUnused / trulyOrphan counts (0 for year-mismatch pair, anti-double-counting)
+  const csv = generateBatchCsv([studentObj], DEFAULT_CONFIG);
+  const [headerLine, rowLine] = csv.trim().split('\r\n');
+  const headers = headerLine.split(',');
+  const cells = rowLine.split(',');
+  assert.equal(cells[headers.indexOf('Unused Refs')], '0');
+  assert.equal(cells[headers.indexOf('Orphan Citations')], '0');
+
+  // normalizeGeminiResponse sanitizes accidental "Para" abbreviations and merges coaching_tips cleanly
+  const gemNorm = normalizeGeminiResponse(
+    {
+      rubric_scores: {
+        sections: [
+          {
+            section_id: 'introduction',
+            earned_points: 18,
+            strengths: ['Clear Para 1 biology'],
+            missing_points_reasons: ['Para 2 Gap: Needs specific gap (-2 pts)'],
+            coaching_tips: ['Polish wording in Para 3'],
+            rationale: 'Missing gap in Para 2.',
+          },
+        ],
+      },
+      student_feedback: { canvas_paragraph: 'Strong work in Para 1 and Paras 2-3.' },
+    },
+    baseline,
+  );
+  const gemIntro = gemNorm.rubricScores.find((s) => s.sectionId === 'introduction');
+  assert.ok(!gemIntro.canvasFeedback.includes('Para '), 'Must never emit abbreviated "Para "');
+  assert.ok(gemIntro.canvasFeedback.includes('Paragraph 2'));
+  assert.ok(gemIntro.coachingTips.some((t) => /Paragraph 3/.test(t)));
+  assert.ok(!gemNorm.studentFeedback.canvasParagraph.includes('Para '));
+});
+
+test('16. HIIT Abstract→Intro waiver routing & fuzzy coauthor reconciliation (no cascading unused/orphan errors)', () => {
+  // Case A: HIIT used in Abstract and undefined in Introduction/Body -> Abstract gets 20/20 (waived), -0.5 routes to Introduction!
+  const hiitUndefined = runFullPipeline([
+    { text: 'Abstract', isHeading: true },
+    'Recent clinical trials evaluate HIIT effects on metabolic health in adults (Adams and Lee, 2023).',
+    { text: 'Introduction', isHeading: true },
+    'Cardiometabolic interventions comparing HIIT protocols have expanded rapidly (Adams and Lee, 2023).',
+    { text: 'Theme 1: Mechanisms', isHeading: true },
+    'Mitochondrial biogenesis rises after HIIT training (Adams and Lee, 2023).',
+    { text: 'Discussion', isHeading: true },
+    'Limitations include short follow-up durations.',
+    { text: 'Faith and Science Integration', isHeading: true },
+    '1 Corinthians 6:19-20 calls believers to faithful stewardship of physical health in future clinical vocations.',
+    { text: 'Bibliography', isHeading: true },
+    VALID_REF('Adams', 2023),
+  ]);
+  const absSec = hiitUndefined.baseline.rubricScores.find((s) => s.sectionId === 'abstract');
+  const introSec = hiitUndefined.baseline.rubricScores.find((s) => s.sectionId === 'introduction');
+  assert.equal(absSec.earnedPoints, 20, 'Abstract must NOT be penalized for HIIT when also used in Introduction');
+  assert.equal(introSec.earnedPoints, 19.5, 'Undefined HIIT deduction (-0.5) must route to Introduction');
+
+  // Case B: Misspelled second author "(Davio and Periera, 2023)" vs "Davio, C., and Pereira, A. 2023." reconciles cleanly (no unused/orphan cascade)
+  const coauthorTypo = runFullPipeline([
+    { text: 'Body', isHeading: true },
+    'Metabolic shifts were reported across cohorts (Davio and Periera, 2023).',
+    { text: 'Bibliography', isHeading: true },
+    'Primary Research: Davio, C., and Pereira, A. 2023. Gut metabolite profiles in cohorts. Sci. Rep. 14: 105. https://doi.org/10.1038/s41598-2023-105',
+  ]);
+  assert.equal(coauthorTypo.l2.references[0].firstAuthorLast, 'Davio');
+  assert.equal(coauthorTypo.l2.crossCheck.trulyUnusedReferences.length, 0);
+  assert.equal(coauthorTypo.l2.crossCheck.trulyOrphanCitations.length, 0);
+  assert.equal(coauthorTypo.baseline.sourceCounts.eligiblePeerReviewed, 1);
+  assert.equal(coauthorTypo.baseline.deductionSummary.find((r) => r.id === 'unused_missing_refs').points, 0);
+});
+
+test('17. Calibrated 140-point benchmark scores match rubric totals, percentages, and letter grades exactly', async () => {
+  const { CALIBRATION_BENCHMARKS, getLetterGrade } = await import('../src/data/rubric.js');
+  assert.equal(CALIBRATION_BENCHMARKS.length, 5);
+  for (const bench of CALIBRATION_BENCHMARKS) {
+    const sum = bench.sections.reduce((acc, x) => acc + x, 0);
+    assert.equal(sum, bench.total, `${bench.id} section sum must equal ${bench.total}`);
+    const g = getLetterGrade(bench.total, 140);
+    assert.equal(g.pct, bench.pct, `${bench.id} percentage must equal ${bench.pct}%`);
+    assert.equal(g.letter, bench.letter, `${bench.id} letter grade must equal ${bench.letter}`);
+  }
+});
+
+
 
 

@@ -11,6 +11,8 @@
  * - suggestedDeduction: recommended transparent point deduction
  */
 
+import { resolveGradingStandard } from '../data/gradingStandard.js';
+
 const COMMON_TYPOS = [
   { wrong: /\brecieve\b/gi, right: 'receive', note: 'Misspelled word' },
   { wrong: /\bseperate\b/gi, right: 'separate', note: 'Misspelled word' },
@@ -164,10 +166,10 @@ export function checkEtAlItalicConsistency(manuscriptParagraphs, paragraphSectio
       });
       if (isItal) {
         italicizedCount += 1;
-        italicLocations.push(`${sec} (¶${para.index + 1})`);
+        italicLocations.push(`${sec} (Paragraph ${para.index + 1})`);
       } else {
         nonItalicizedCount += 1;
-        plainLocations.push(`${sec} (¶${para.index + 1})`);
+        plainLocations.push(`${sec} (Paragraph ${para.index + 1})`);
       }
     }
   }
@@ -206,6 +208,8 @@ const KNOWN_SPELLED_TERMS_FOR_ACRONYMS = {
   GDM: /\bgestational\s+diabetes\s+mellitus\b/i,
   T2D: /\btype\s*2\s+diabetes\b/i,
   CVD: /\bcardio[\s-]?vascular\s+disease\b/i,
+  HIIT: /\bhigh[\s-]?intensity\s+interval\s+training\b/i,
+  MICT: /\bmoderate[\s-]?intensity\s+continuous\s+training\b/i,
   SSRIs: /\bselective\s+serotonin\s+reuptake\s+inhibitors?\b/i,
   SSRI: /\bselective\s+serotonin\s+reuptake\s+inhibitors?\b/i,
 };
@@ -302,6 +306,7 @@ export function scanProveLanguage(manuscriptParagraphs, paragraphSections, permi
         location: loc,
         word: m[1],
         snippet,
+        excerpt: snippet,
       });
     }
   }
@@ -309,9 +314,18 @@ export function scanProveLanguage(manuscriptParagraphs, paragraphSections, permi
   return findings;
 }
 
-export function runWritingConsistencyAnalysis(layer1, layer2) {
+export function runWritingConsistencyAnalysis(layer1, layer2, config = null) {
+  const std = resolveGradingStandard(config);
   const { split, sectionCheck } = layer1;
   const paras = split.manuscriptParagraphs.filter((p) => sectionCheck.paragraphSections[p.index] !== 'header');
+
+  const proseTypoPts = std.waivers.proseSpellingAndTypos ? 0 : 0.5;
+  const authorTypoPts = std.activeDeductions.misspelledAuthorSurnameIsolated ?? 0.5;
+  const acronymPts = std.scientificVoice.acronymErrorDeduction ?? 0.5;
+  const waiveAbstractToIntro = std.scientificVoice.waiveAbstractAcronymIfDefinedInIntro !== false;
+  const etAlAlternatingPts = std.activeDeductions.alternatingEtAlItalicsDeduction ?? 1.0;
+  const polishTipPts = std.waivers.apostrophesUsUkHyphenationOrdinalsConversational ? 0 : 0.5;
+  const dupParaPts = std.activeDeductions.duplicatedParagraphDeduction ?? 1.5;
 
   const spellingErrors = [];
   const acronymErrors = [];
@@ -320,7 +334,7 @@ export function runWritingConsistencyAnalysis(layer1, layer2) {
 
   // ---------------------------------------------------------------------------
   // 1. SPELLING & TYPOGRAPHICAL ERRORS
-  // Locked BIOS 200 standard:
+  // Locked BIOS 200 standard (runtime config):
   // - Prose spelling/typos are WAIVED (0 pts, comment-only tips).
   // - Misspelled author surnames (-0.5) are KEPT as deductions.
   // ---------------------------------------------------------------------------
@@ -336,13 +350,15 @@ export function runWritingConsistencyAnalysis(layer1, layer2) {
           categoryId: 'spelling_typos',
           location: loc,
           original: m[0],
-          explanation: `Tip (0 pts): ${rule.note}: "${m[0]}" → "${rule.right}".`,
+          explanation: proseTypoPts === 0
+            ? `Tip (0 pts): ${rule.note}: "${m[0]}" → "${rule.right}".`
+            : `${rule.note}: "${m[0]}" → "${rule.right}".`,
           correction: rule.right,
-          deduction: 0,
-          isTip: true,
+          deduction: proseTypoPts,
+          isTip: proseTypoPts === 0,
         };
         spellingErrors.push(tip);
-        styleTips.push(tip);
+        if (proseTypoPts === 0) styleTips.push(tip);
       }
     }
 
@@ -354,13 +370,15 @@ export function runWritingConsistencyAnalysis(layer1, layer2) {
         categoryId: 'spelling_typos',
         location: loc,
         original: dm[0],
-        explanation: `Tip (0 pts): Duplicated word ("${dm[0]}").`,
+        explanation: proseTypoPts === 0
+          ? `Tip (0 pts): Duplicated word ("${dm[0]}").`
+          : `Duplicated word ("${dm[0]}").`,
         correction: dm[1],
-        deduction: 0,
-        isTip: true,
+        deduction: proseTypoPts,
+        isTip: proseTypoPts === 0,
       };
       spellingErrors.push(tip);
-      styleTips.push(tip);
+      if (proseTypoPts === 0) styleTips.push(tip);
     }
 
     // c) Missing space after sentence period -> 0-pt comment-only tip
@@ -371,13 +389,15 @@ export function runWritingConsistencyAnalysis(layer1, layer2) {
         categoryId: 'spelling_typos',
         location: loc,
         original: sm[0],
-        explanation: `Tip (0 pts): Missing space after period in "${sm[0]}".`,
+        explanation: proseTypoPts === 0
+          ? `Tip (0 pts): Missing space after period in "${sm[0]}".`
+          : `Missing space after period in "${sm[0]}".`,
         correction: `${sm[1]}. ${sm[2]}`,
-        deduction: 0,
-        isTip: true,
+        deduction: proseTypoPts,
+        isTip: proseTypoPts === 0,
       };
       spellingErrors.push(tip);
-      styleTips.push(tip);
+      if (proseTypoPts === 0) styleTips.push(tip);
     }
   }
 
@@ -386,16 +406,21 @@ export function runWritingConsistencyAnalysis(layer1, layer2) {
   const typoPairs = layer2.crossCheck.authorTypoPairs || [];
   if (typoPairs.length > 0) {
     for (const { citation: orphan, reference: ref } of typoPairs) {
-      const key = `${orphan.firstAuthorNorm}|${ref.id}`;
+      const isSecondAuthorTypo =
+        orphan.firstAuthorNorm === ref.firstAuthorNorm &&
+        Boolean(orphan.secondAuthor && ref.secondAuthorLast);
+      const wrongName = isSecondAuthorTypo ? orphan.secondAuthor : orphan.firstAuthor;
+      const rightName = isSecondAuthorTypo ? ref.secondAuthorLast : ref.firstAuthorLast;
+      const key = `${isSecondAuthorTypo ? orphan.secondAuthorNorm : orphan.firstAuthorNorm}|${ref.id}`;
       if (seenAuthorTypos.has(key)) continue;
       seenAuthorTypos.add(key);
       spellingErrors.push({
         categoryId: 'spelling_typos',
         location: `${sectionLabel(orphan.section)} (Paragraph ${orphan.paragraphIndex + 1})`,
         original: orphan.fullParen,
-        explanation: `Misspelled author surname "${orphan.firstAuthor}" (bibliography lists "${ref.firstAuthorLast}").`,
-        correction: orphan.fullParen.replace(orphan.firstAuthor, ref.firstAuthorLast),
-        deduction: 0.5,
+        explanation: `Misspelled author surname "${wrongName}" (bibliography lists "${rightName}").`,
+        correction: orphan.fullParen.replace(wrongName, rightName),
+        deduction: authorTypoPts,
         isAuthorTypo: true,
       });
     }
@@ -415,7 +440,7 @@ export function runWritingConsistencyAnalysis(layer1, layer2) {
             original: orphan.fullParen,
             explanation: `Misspelled author surname "${orphan.firstAuthor}" (bibliography lists "${ref.firstAuthorLast}").`,
             correction: orphan.fullParen.replace(orphan.firstAuthor, ref.firstAuthorLast),
-            deduction: 0.5,
+            deduction: authorTypoPts,
             isAuthorTypo: true,
           });
           break;
@@ -523,7 +548,7 @@ export function runWritingConsistencyAnalysis(layer1, layer2) {
         original: `Alternates between "${afterTermAnchor.term}" (${fullTermUsesLater}×) and "${acr}" (${acrUsesLater}×)`,
         explanation: `Unnecessarily alternates between the full term "${afterTermAnchor.term}" and its established abbreviation "${acr}" after definition.`,
         correction: `Use "${acr}" consistently after defining "${afterTermAnchor.term} (${acr})" on first use.`,
-        deduction: 0.5,
+        deduction: acronymPts,
       });
     }
   }
@@ -544,7 +569,20 @@ export function runWritingConsistencyAnalysis(layer1, layer2) {
         continue;
       }
       const defs = definedAcronyms.get(base);
+      const hasLaterNonAbstractUse = (beforeParaIdx = Infinity) =>
+        paras.slice(pi + 1).some(
+          (p) =>
+            p.index < beforeParaIdx &&
+            sectionCheck.paragraphSections[p.index] !== 'abstract' &&
+            new RegExp(`\\b${escRe(base)}s?\\b`).test(p.text),
+        );
+
       if (!defs) {
+        // Abstract vs. Introduction nuance: if an undefined acronym appears in the Abstract AND later in the main paper,
+        // waive Abstract and charge the -0.5 at its first non-Abstract occurrence (e.g., Introduction / Body).
+        if (waiveAbstractToIntro && sec === 'abstract' && hasLaterNonAbstractUse()) {
+          continue;
+        }
         const textBefore = [
           ...paras.slice(0, pi).map((p) => p.text),
           para.text.slice(0, am.index),
@@ -562,7 +600,7 @@ export function runWritingConsistencyAnalysis(layer1, layer2) {
             original: code,
             explanation: `Acronym "${code}" is used without definition after "${earlierFullTerm}" was written earlier without "(${code})".`,
             correction: `Define "${earlierFullTerm} (${code})" at first mention, then use "${code}" consistently.`,
-            deduction: 0.5,
+            deduction: acronymPts,
           });
         } else if (totalOccurrences >= 2) {
           undefinedReported.add(base);
@@ -574,14 +612,16 @@ export function runWritingConsistencyAnalysis(layer1, layer2) {
             original: code,
             explanation: `Acronym "${code}" is used ${totalOccurrences} times without being defined at first mention.`,
             correction: `Spell out the full term followed by "(${code})" upon first use.`,
-            deduction: 0.5,
+            deduction: acronymPts,
           });
         }
       } else if (para.index < defs[0].paraIdx && !penalizedAcronymBases.has(base)) {
-        // Abstract vs. Introduction nuance: do NOT penalize an acronym used in the Abstract if defined in the Introduction;
-        // still deduct -0.5 if left undefined entering the Body/Discussion.
-        if (sec === 'abstract' && defs[0].section === 'introduction') {
-          continue;
+        // Abstract vs. Introduction nuance:
+        // - If defined in Introduction -> 0 pts waiver.
+        // - If defined late (Body/Discussion) and also used in a non-Abstract section before definition -> defer to that non-Abstract section (do not penalize Abstract).
+        if (waiveAbstractToIntro && sec === 'abstract') {
+          if (defs[0].section === 'introduction') continue;
+          if (hasLaterNonAbstractUse(defs[0].paraIdx)) continue;
         }
         undefinedReported.add(base);
         penalizedAcronymBases.add(base);
@@ -592,7 +632,7 @@ export function runWritingConsistencyAnalysis(layer1, layer2) {
           original: code,
           explanation: `Acronym "${code}" is used at ${loc} before it is defined at ${defs[0].location}.`,
           correction: `Move the definition "${defs[0].term} (${defs[0].form})" to the first occurrence at ${loc}.`,
-          deduction: 0.5,
+          deduction: acronymPts,
         });
       }
     }
@@ -614,7 +654,7 @@ export function runWritingConsistencyAnalysis(layer1, layer2) {
       original: 'Mixed forms of TNF-α / tumor necrosis factor-alpha',
       explanation: 'Inconsistent abbreviation/symbol usage for tumor necrosis factor-alpha without a clear initial definition.',
       correction: 'Define "tumor necrosis factor-alpha (TNF-α)" once on first use and use "TNF-α" consistently thereafter.',
-      deduction: 0.5,
+      deduction: acronymPts,
     });
   }
 
@@ -634,7 +674,7 @@ export function runWritingConsistencyAnalysis(layer1, layer2) {
       original: 'Alternates between *et al.* and et al.',
       explanation: 'Inconsistent italicization of "et al." across the paper. Per BIOS 200 guidelines, either consistently italicized (*et al.*) or consistently non-italicized (et al.) is accepted, but alternating incurs a deduction.',
       correction: 'Italicize all occurrences consistently as *et al.* (preferred) or leave all non-italicized.',
-      deduction: 1,
+      deduction: etAlAlternatingPts,
     });
   }
 
@@ -647,13 +687,15 @@ export function runWritingConsistencyAnalysis(layer1, layer2) {
         categoryId: 'writing_consistency',
         location: 'Across manuscript',
         original: `"${pair.us}" (${usCount}×) and "${pair.uk}" (${ukCount}×)`,
-        explanation: `Tip (0 pts): US/UK spelling mixes "${pair.us}" and "${pair.uk}" within the same paper.`,
+        explanation: polishTipPts === 0
+          ? `Tip (0 pts): US/UK spelling mixes "${pair.us}" and "${pair.uk}" within the same paper.`
+          : `US/UK spelling mixes "${pair.us}" and "${pair.uk}" within the same paper.`,
         correction: `Use American English ("${pair.us}") consistently throughout.`,
-        deduction: 0,
-        isTip: true,
+        deduction: polishTipPts,
+        isTip: polishTipPts === 0,
       };
       consistencyErrors.push(tip);
-      styleTips.push(tip);
+      if (polishTipPts === 0) styleTips.push(tip);
     }
   }
 
@@ -666,13 +708,15 @@ export function runWritingConsistencyAnalysis(layer1, layer2) {
         categoryId: 'writing_consistency',
         location: 'Across manuscript',
         original: `"${pair.hyphen}" (${hCount}×) and "${pair.solid}" (${sCount}×)`,
-        explanation: `Tip (0 pts): Hyphenation mixes "${pair.hyphen}" and "${pair.solid}".`,
+        explanation: polishTipPts === 0
+          ? `Tip (0 pts): Hyphenation mixes "${pair.hyphen}" and "${pair.solid}".`
+          : `Hyphenation mixes "${pair.hyphen}" and "${pair.solid}".`,
         correction: `Use "${pair.hyphen}" consistently throughout the paper.`,
-        deduction: 0,
-        isTip: true,
+        deduction: polishTipPts,
+        isTip: polishTipPts === 0,
       };
       consistencyErrors.push(tip);
-      styleTips.push(tip);
+      if (polishTipPts === 0) styleTips.push(tip);
     }
   }
 
@@ -684,13 +728,15 @@ export function runWritingConsistencyAnalysis(layer1, layer2) {
       categoryId: 'writing_consistency',
       location: 'Across manuscript',
       original: `${straightApos} straight (') vs. ${curlyApos} curly (’) apostrophes`,
-      explanation: 'Tip (0 pts): Straight and curly apostrophes are mixed across sections.',
+      explanation: polishTipPts === 0
+        ? 'Tip (0 pts): Straight and curly apostrophes are mixed across sections.'
+        : 'Straight and curly apostrophes are mixed across sections.',
       correction: 'Standardize all apostrophes and quotation marks consistently across the document.',
-      deduction: 0,
-      isTip: true,
+      deduction: polishTipPts,
+      isTip: polishTipPts === 0,
     };
     consistencyErrors.push(tip);
-    styleTips.push(tip);
+    if (polishTipPts === 0) styleTips.push(tip);
   }
 
   // e) Ordinals ("3rd" vs "third") -> WAIVED (0 pts, comment-only tip)
@@ -702,13 +748,15 @@ export function runWritingConsistencyAnalysis(layer1, layer2) {
       categoryId: 'writing_consistency',
       location: 'Across manuscript',
       original: `"${matchOrd}" vs. spelled-out ordinals ("first/second/third")`,
-      explanation: 'Tip (0 pts): Alternates between abbreviated ordinals (e.g., "3rd") and spelled-out ordinals (e.g., "first trimester").',
+      explanation: polishTipPts === 0
+        ? 'Tip (0 pts): Alternates between abbreviated ordinals (e.g., "3rd") and spelled-out ordinals (e.g., "first trimester").'
+        : 'Alternates between abbreviated ordinals (e.g., "3rd") and spelled-out ordinals (e.g., "first trimester").',
       correction: 'Spell out ordinals consistently in formal scientific prose (e.g., "third trimester").',
-      deduction: 0,
-      isTip: true,
+      deduction: polishTipPts,
+      isTip: polishTipPts === 0,
     };
     consistencyErrors.push(tip);
-    styleTips.push(tip);
+    if (polishTipPts === 0) styleTips.push(tip);
   }
 
   // f) Near-verbatim duplicated paragraphs across sections -> KEPT at -1.5!
@@ -727,7 +775,7 @@ export function runWritingConsistencyAnalysis(layer1, layer2) {
             original: `"${longParas[j].text.slice(0, 95)}…"`,
             explanation: `Near-verbatim duplicated paragraph (${Math.round(sim * 100)}% word overlap) repeated across two sections of the manuscript.`,
             correction: 'Remove the duplicated block and ensure each section appears once.',
-            deduction: 1.5,
+            deduction: dupParaPts,
           });
         }
       }
