@@ -555,3 +555,18 @@ test('Voice checks: overstated certainty per section, "you" once, quotes ignored
   assert.ok(!disc.deductionReasons.some((r) => /fewer than 3/.test(r.category)));
   assert.ok(disc.coachingTips.some((t) => /give it 3/.test(t)));
 });
+
+test('Persuasive tone: 3+ sentences telling the reader what to do in one section cost -0.5; research advice does not count', async () => {
+  const { checkAdvocacyTone } = await import('../src/utils/contentChecks.js');
+  const preachy =
+    'Gardeners must water their trees more (Baker and Ng, 2024). Homeowners need to plant fungi-friendly soil. It is vital that towns protect old trees. Future studies should compare dry and wet plots.';
+  const calm =
+    'Network size grew with rain (Baker and Ng, 2024). Future studies should compare dry and wet plots. Researchers need to test more sites. Gardeners should mulch.';
+  const intro = 'Fungi move water between trees (Adams et al., 2023). How does drought change them?';
+  const a = checkAdvocacyTone(gradePaper(paperWith(intro, preachy)).l1);
+  assert.deepEqual(a.map((f) => [f.sectionId, f.criterionId, f.points]), [['body', 'body_voice', 0.5]]);
+  assert.match(a[0].explanation, /^3 sentences/);
+  assert.deepEqual(checkAdvocacyTone(gradePaper(paperWith(intro, calm)).l1), [], 'only 1 non-research directive');
+  const overlap = preachy.replace('It is vital that towns protect old trees.', 'It is undeniably vital that towns protect old trees.');
+  assert.deepEqual(checkAdvocacyTone(gradePaper(paperWith(intro, overlap)).l1), [], 'a sentence charged for certainty is not counted twice');
+});

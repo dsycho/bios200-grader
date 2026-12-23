@@ -200,6 +200,42 @@ export function checkDiscussionParagraphs(layer1) {
   };
 }
 
+// Sentences that tell the reader (parents, people, kids…) what to do. Sentences about research, studies or
+// treatment are left out: "future studies should…" is ordinary science writing
+const ADVOCACY_RE =
+  /\b(?:should|must|ought\s+to|needs?\s+to|have\s+to|has\s+to)\b|\bit\s+is\s+(?:imperative|essential|vital|critical|crucial|necessary)\s+(?:that|for)\b/i;
+const RESEARCH_CONTEXT_RE =
+  /\b(?:research\w*|stud(?:y|ies)|investigat\w*|scientists?|experiments?|trials?|data|evidence|future|clinicians?|physicians?|doctors|providers|health\s*care|treatment|therap\w*|interventions?|it\s+should\s+be\s+noted)\b/i;
+const ADVOCACY_PER_SECTION = 3;
+
+/** Persuasive essay tone: -0.5 in each science section with 3+ sentences telling the reader what to do. */
+export function checkAdvocacyTone(layer1) {
+  const findings = [];
+  for (const sectionId of SCIENCE_SECTIONS) {
+    const hits = [];
+    for (const p of sectionParagraphs(layer1, sectionId)) {
+      for (const sentence of sentencesOf(withoutQuotes(p.text))) {
+        const t = sentence.trim();
+        // A sentence already charged for overstated certainty isn't charged again here
+        if (ADVOCACY_RE.test(t) && !RESEARCH_CONTEXT_RE.test(t) && !CERTAINTY_RE.test(t)) hits.push({ para: p.index, text: t });
+      }
+    }
+    if (hits.length < ADVOCACY_PER_SECTION) continue;
+    const quoted = hits
+      .slice(0, 3)
+      .map((h) => `"${h.text.length > 70 ? `${h.text.slice(0, 70)}…` : h.text}" (Paragraph ${h.para + 1})`)
+      .join('; ');
+    findings.push({
+      sectionId,
+      criterionId: VOICE_ROW[sectionId],
+      category: 'Persuasive tone (voice)',
+      points: 0.5,
+      explanation: `${hits.length} sentences tell the reader what to do instead of reporting what the evidence shows: ${quoted}${hits.length > 3 ? '; …' : ''}. A review reports and weighs findings; save recommendations for a single, hedged sentence.`,
+    });
+  }
+  return findings;
+}
+
 export function runContentChecks(layer1, layer2) {
   return [
     checkReviewQuestion(layer1),
@@ -207,6 +243,7 @@ export function runContentChecks(layer1, layer2) {
     checkPrimaryStudyDetail(layer1, layer2),
     ...checkOverstatedCertainty(layer1),
     checkSecondPerson(layer1),
+    ...checkAdvocacyTone(layer1),
     checkDiscussionParagraphs(layer1),
   ].filter(Boolean);
 }
