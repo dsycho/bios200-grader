@@ -592,7 +592,7 @@ test('Bibliography: a mistake repeated across entries counts once (-1); a one-of
 
 // Made-up entries for the bibliography layout tests below
 const ADAMS = 'Adams, R. 2023. Fungal diversity in urban soils: a systematic review. Soil Biol. Biochem. 70: 101800. https://doi.org/10.1016/j.soilbio.2023.000001';
-const BAKER = 'Baker, T.J., Cruz, M. 2025. Runoff and root colonization in community gardens. Sci. Rep. 15: 2201. https://doi.org/10.1038/s41598-025-00002-2';
+const BAKER = 'Baker, T.J., and Cruz, M. 2025. Runoff and root colonization in community gardens. Sci. Rep. 15: 2201. https://doi.org/10.1038/s41598-025-00002-2';
 const LEE_NO_PERIODS = 'Lee, JH., Park, S. 2024. Seasonal shifts in soil enzyme activity. Sci. Rep. 14(1): 3301. https://doi.org/10.1038/s41598-024-00003-3';
 const NG = 'Ng, K. 2026. Mycorrhizal networks in managed landscapes: a narrative review. Front. Microbiol. 17: 4401. https://doi.org/10.3389/fmicb.2026.00004';
 
