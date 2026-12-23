@@ -19,7 +19,7 @@ import { runWritingConsistencyAnalysis } from '../src/utils/writingConsistency.j
 import { runStylometryAnalysis } from '../src/utils/stylometry.js';
 import { computeDeterministicBaseline } from '../src/utils/geminiGrader.js';
 import { buildSubCriteria, criterionForReason } from '../src/utils/subCriteria.js';
-import { findCoauthorDiscrepancy } from '../src/utils/sourceVerifier.js';
+import { findCoauthorDiscrepancy, classifyVerificationResult } from '../src/utils/sourceVerifier.js';
 import { generateStudentMarkdownReport, computeEffectiveScores } from '../src/utils/exporters.js';
 
 function gradePaper(paragraphs, metadata = {}, verifications = {}) {
@@ -395,4 +395,38 @@ test('When CrossRef cannot be reached, sources are not counted as ineligible', (
   const offline = gradePaper(paras, {}, { 'ref-1': failed, 'ref-2': failed }).baseline;
   assert.equal(offline.sourceCounts.eligiblePeerReviewed, without.sourceCounts.eligiblePeerReviewed);
   assert.equal(offline.totalScore, without.totalScore);
+});
+
+test('Links: authors need no "and"; any link is accepted; a missing link or a DOI that opens nothing is charged', () => {
+  const refs = [
+    'Adams, R., Baker, T., Ng, L. 2023. Soil fungi under drought. J. Plant Ecol. 16(2): 1-9. https://doi.org/10.1000/test.0001',
+    'Baker, T., Ng, L. 2024. Fungal networks in dry soils. Soil Biol. 12(1): 20-31. https://example.edu/papers/fungal-networks.pdf',
+    'Cole, P., Diaz, M. 2024. Roots in drought. Forest Sci. 30(2): 77-90.',
+  ];
+  const paras = paperWith('Fungi move water between trees (Adams et al., 2023; Baker and Ng, 2024; Cole and Diaz, 2024).');
+  paras.splice(paras.length - REFS.length, REFS.length, ...refs.map((text) => ({ text })));
+  const { l2, baseline } = gradePaper(paras);
+  const [a, b, c] = l2.references;
+  assert.deepEqual(a.errors, [], 'comma-only author list with a DOI is correct');
+  assert.deepEqual(b.errors, [], 'a web link instead of a DOI is accepted');
+  assert.equal(b.otherLink, 'https://example.edu/papers/fungal-networks.pdf');
+  assert.ok(c.errors.some((e) => /^Missing link/.test(e)));
+  const bib = baseline.rubricScores.find((s) => s.sectionId === 'bibliography');
+  assert.ok(bib.coachingTips.some((t) => /Baker \(2024\) links to a web page instead of a DOI \(0 pts\): open https:\/\/example\.edu/.test(t)));
+
+  // After Verify All: the DOI doesn't exist, but the article is found by its title
+  const v = classifyVerificationResult(
+    { id: 'ref-1', doi: '10.1000/test.9999', title: 'Soil fungi under drought', firstAuthorLast: 'Adams', allAuthorSurnames: ['Adams', 'Baker', 'Ng'], year: 2023 },
+    {
+      doiNotFound: true,
+      searchRecord: { title: 'Soil fungi under drought', firstAuthorFamily: 'Adams', authors: [{ family: 'Adams' }, { family: 'Baker' }, { family: 'Ng' }], year: 2023, journal: 'J. Plant Ecol.', doi: '10.1000/test.0001', isPeerReviewed: true },
+    },
+    10,
+    2026,
+  );
+  assert.equal(v.status, 'Verified');
+  assert.match(v.brokenLinkDiscrepancy, /doesn't open the article: 10\.1000\/test\.9999 does not exist; the article's DOI is 10\.1000\/test\.0001/);
+  const { baseline: after } = gradePaper(paras, {}, { 'ref-1': v });
+  const pech = after.rubricScores.find((s) => s.sectionId === 'bibliography').subCriteria.find((x) => x.id === 'bib_pechenik');
+  assert.match(pech.reasons.map((r) => r.explanation).join(' '), /link doesn't open the article/);
 });

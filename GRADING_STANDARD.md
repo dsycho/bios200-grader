@@ -40,7 +40,7 @@ You are grading BIOS 200 review papers using the locked 140-point Master Rubric 
 
 ## 5. Pechenik, Bibliography, References, In-Text Citations & Reconciliation
 - **In-text citations:** Expected Pechenik author–year format (`(Author, Year)`, `(Author and Author, Year)`, `(Author et al., Year)` with comma before year), placed *inside* the sentence before the period for specific claims. End-of-block citations inside already-attributed blocks are waived (`0 pts`, coaching tip only).
-- **Bibliography format (6b, cap `-6`):** `Last, F.M., and Last, F.M. Year. Sentence-case title. Journal Vol(Issue):Pages.` plus an active `https://doi.org/...` link.
+- **Bibliography format (6b, cap `-6`):** `Last, F.M., Last, F.M. Year. Sentence-case title. Journal Vol(Issue):Pages.` plus an active `https://doi.org/...` link.
   - `"and"` before the final author is **required** (never penalized).
   - **Unabbreviated multi-word journal titles are waived (`0 pts`)** if consistent across the list (same for consistent italicization and colon spacing).
   - Deduct `-0.5` isolated / `-1.0` flat systemic for formatting/metadata errors (wrong journal/year/pages, missing or corrupted coauthors, Title Case titles, bare/broken DOIs, numbered lists, or capitalized species epithets like *Vibrio Harveyi*).

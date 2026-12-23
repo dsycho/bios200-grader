@@ -987,8 +987,12 @@ function parseSingleReferenceEntry(para, idx, declaredType, std = resolveGrading
   }
 
   // Check active DOI link (distinguish jammed bare DOI vs missing DOI)
-  if (!doi) {
-    errors.push('Missing DOI — BIOS200 rubric requires an active DOI link (https://doi.org/...).');
+  // Any working link is fine: a DOI, or another link that opens the article. Only a missing link is charged here;
+  // a link that doesn't open the article is found by Verify All.
+  if (!doi && nonDoiUrls.length === 0) {
+    errors.push('Missing link — end the entry with the article\'s DOI (https://doi.org/...) or another link that opens it.');
+  } else if (!doi) {
+    // a non-DOI link: accepted
   } else if (hasJammedDoi) {
     errors.push('Missing space before bare DOI — separate with a space and format as an active URL ("https://doi.org/...").');
   } else if (!hasActiveDoiLink) {
@@ -1021,6 +1025,8 @@ function parseSingleReferenceEntry(para, idx, declaredType, std = resolveGrading
     hasJammedDoi,
     nonDoiUrls,
     isNonPeerReviewedUrl: Boolean(nonPeerDomain || isHtmlDatabase),
+    // A non-DOI link the instructor may want to open to confirm it leads to the article
+    otherLink: !doi && nonDoiUrls.length > 0 ? nonDoiUrls[0].replace(/[.,;)]+$/, '') : null,
     declaredType, // 'primary' | 'review' | 'unspecified'
     hasHangingIndent: para.hasHangingIndent,
     highlightColor: para.highlightColor,

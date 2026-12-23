@@ -80,12 +80,13 @@ export function bibErrorKind(message) {
   if (/First name spelled out/i.test(m)) return 'first names spelled out';
   if (/initials-first/i.test(m)) return 'coauthor names initials-first';
   if (/Coauthor names don't match the published article/i.test(m)) return 'wrong coauthors';
+  if (/DOI link doesn't open the article/i.test(m)) return 'link doesn\'t open the article';
+  if (/^Missing link/i.test(m)) return 'no link';
   if (/Title Case/i.test(m)) return 'title in Title Case';
   if (/Species epithet capitalized|Capitalized species epithet/i.test(m)) return 'capitalized species epithet';
   if (/unabbreviated word|Mixes unabbreviated/i.test(m)) return 'mixed journal abbreviations';
   if (/Missing issue number/i.test(m)) return 'no issue number';
   if (/Missing volume/i.test(m)) return 'no volume/pages';
-  if (/Missing DOI/i.test(m)) return 'no DOI';
   if (/Missing space before bare DOI|not formatted as an active URL/i.test(m)) return 'DOI not a https://doi.org link';
   if (/hanging indent/i.test(m)) return 'no hanging indent';
   if (/Not alphabetized/i.test(m)) return 'not alphabetical';

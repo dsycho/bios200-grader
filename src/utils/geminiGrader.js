@@ -287,7 +287,7 @@ function suggestRefCorrection(ref, message) {
   if (/Species epithet capitalized|Capitalized species epithet/i.test(message)) return 'Lowercase the species epithet in Latin binomials (e.g., *Vibrio harveyi*, not *Vibrio Harveyi*).';
   if (/unabbreviated word|Mixes unabbreviated/i.test(message)) return 'Use a consistent journal-title convention across all bibliography entries (all abbreviated per Pechenik or all full titles).';
   if (/Missing space before bare DOI/i.test(message)) return 'Add a space and format the DOI as an active URL: https://doi.org/...';
-  if (/Missing DOI|not formatted as an active URL/i.test(message)) return 'Append active DOI URL at end of entry: https://doi.org/...';
+  if (/Missing link|not formatted as an active URL/i.test(message)) return 'End the entry with the article\'s DOI (https://doi.org/...) or another link that opens it.';
   if (/Missing hanging indent/i.test(message)) return 'Apply a 0.5-inch hanging indent to every bibliography entry.';
   if (/Not alphabetized/i.test(message)) return `Move "${ref.firstAuthorLast}" into strict alphabetical order by first author's last name.`;
   if (/Duplicate DOI|same DOI/i.test(message)) return 'Open the DOI, keep the entry whose authors, year, and volume match it, and fix or remove the other.';
@@ -986,7 +986,23 @@ export function computeDeterministicBaseline(
         refLabel: `${r.firstAuthorLast || 'Entry'} (${r.year || 'n.d.'})`,
         message: verifications[r.id].coauthorDiscrepancy,
       })),
+    // After Verify All: a DOI that doesn't open the article (the article itself was found by its title)
+    ...refs
+      .filter((r) => verifications?.[r.id]?.brokenLinkDiscrepancy)
+      .map((r) => ({
+        rule: 'broken_link',
+        refId: r.id,
+        refLabel: `${r.firstAuthorLast || 'Entry'} (${r.year || 'n.d.'})`,
+        message: verifications[r.id].brokenLinkDiscrepancy,
+      })),
   ];
+  // A web link instead of a DOI is accepted; the app can't open it, so the instructor is asked to
+  for (const r of refs.filter((x) => x.otherLink)) {
+    addSectionTip(
+      'bibliography',
+      `${r.firstAuthorLast || 'Entry'} (${r.year || 'n.d.'}) links to a web page instead of a DOI (0 pts): open ${r.otherLink} to confirm it leads to the article; if it doesn't, add a deduction under Pechenik Formatting.`,
+    );
+  }
   if (formatOnlyRefErrors.length > 0) {
     const bibCharges = chargeRepeatsOnce(formatOnlyRefErrors, (err) => bibErrorKind(err.message));
     formatOnlyRefErrors.forEach((err, i) => {
