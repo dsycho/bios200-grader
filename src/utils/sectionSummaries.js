@@ -78,6 +78,7 @@ export function bibErrorKind(message) {
   if (/Missing "and" before the final author/i.test(m)) return 'missing "and" before final author';
   if (/Uses "et al\."/i.test(m)) return '"et al." instead of all authors';
   if (/First name spelled out/i.test(m)) return 'first names spelled out';
+  if (/initials-first/i.test(m)) return 'coauthor names initials-first';
   if (/Title Case/i.test(m)) return 'title in Title Case';
   if (/Species epithet capitalized|Capitalized species epithet/i.test(m)) return 'capitalized species epithet';
   if (/unabbreviated word|Mixes unabbreviated/i.test(m)) return 'mixed journal abbreviations';
@@ -122,6 +123,11 @@ export function acronymIssueShort(explanation) {
   if ((m = e.match(/Acronym "([^"]+)" is defined repeatedly/))) return `${m[1]} defined more than once`;
   if ((m = e.match(/alternates between the full term "([^"]+)" and its established abbreviation "([^"]+)"/)))
     return `switches between ${m[2]} and "${shorten(m[1], 28)}"`;
+  if ((m = e.match(/Acronym "([^"]+)" is used (?:(\d+) times )?before "([^"]+)" is spelled out/)))
+    return `${m[1]} used${m[2] ? ` ${m[2]}×` : ''} before "${shorten(m[3], 32)}" is spelled out (no "(${m[1]})")`;
+  if ((m = e.match(/Acronym "([^"]+)" is used without definition after "([^"]+)" was written earlier/)))
+    return `"${shorten(m[2], 32)}" written without "(${m[1]})", then ${m[1]} used`;
+  if (/Writes "tumor necrosis factor-alpha" without/i.test(e)) return '"tumor necrosis factor-alpha" written without "(TNF-α)", then TNF-α used';
   if (/tumor necrosis factor/i.test(e)) return 'TNF-α written several ways';
   return shorten(e.replace(/\.$/, ''), 60);
 }
@@ -138,6 +144,10 @@ export function consistencyIssueShort(explanation) {
   let m;
   if ((m = e.match(/US\/UK spelling: mixes "([^"]+)" and "([^"]+)"/))) return `"${m[1]}" and "${m[2]}"`;
   if ((m = e.match(/hyphenation .*\("([^"]+)" vs\. "([^"]+)"\)/))) return `"${m[1]}" and "${m[2]}"`;
+  if ((m = e.match(/^Near-verbatim duplicated paragraphs: (\d+) paragraphs \(~(\d+) words\) repeated \((\d+)%/)))
+    return `${m[1]} paragraphs (~${m[2]} words) repeated ${m[3]}% verbatim from earlier in the paper`;
+  if ((m = e.match(/^Near-verbatim duplicated paragraph: a paragraph \(~(\d+) words\) repeated \((\d+)%/)))
+    return `a paragraph (~${m[1]} words) repeated ${m[2]}% verbatim from earlier in the paper`;
   if (/duplicated paragraph/i.test(e)) return 'paragraph copied from another section';
   if (/straight and curly apostrophes/i.test(e)) return 'straight and curly apostrophes mixed';
   if (/ordinals/i.test(e)) return '"3rd" and "third" styles mixed';

@@ -158,7 +158,41 @@ export function cleanPageImage(data, width, height, { dpi = 260 } = {}) {
     if (!highlighted[i]) ink[i] = L[i] < 190 ? 1 : 0;
     else ink[i] = L[i] < (localBg[i] ? Math.min(localBg[i] - 45, 190) : 120) ? 1 : 0;
   }
+  removeUnderlines(ink, w, h, dpi);
   return { ink, highlighted };
+}
+
+/**
+ * Erases long, thin horizontal strokes (link underlines, rules). Tesseract can skip a whole underlined line,
+ * such as a DOI link. Letters never make a stroke this long in one pixel row, and where a letter touches the
+ * underline its pixels are thicker than the stroke, so they stay.
+ */
+function removeUnderlines(ink, w, h, dpi) {
+  const minLen = Math.round(dpi * 0.4);
+  const maxThick = Math.max(3, Math.round(dpi / 55));
+  const clear = [];
+  for (let y = 0; y < h; y += 1) {
+    let x = 0;
+    while (x < w) {
+      if (!ink[y * w + x]) {
+        x += 1;
+        continue;
+      }
+      let e = x;
+      while (e < w && ink[y * w + e]) e += 1;
+      if (e - x >= minLen) {
+        for (let c = x; c < e; c += 1) {
+          let top = y;
+          while (top > 0 && y - top <= maxThick && ink[(top - 1) * w + c]) top -= 1;
+          let bottom = y;
+          while (bottom < h - 1 && bottom - y <= maxThick && ink[(bottom + 1) * w + c]) bottom += 1;
+          if (bottom - top + 1 <= maxThick) clear.push(y * w + c);
+        }
+      }
+      x = e;
+    }
+  }
+  for (const i of clear) ink[i] = 0;
 }
 
 /** For each pixel, the largest value among masked pixels within `radius` along its row (van Herk/Gil-Werman). */
@@ -223,15 +257,26 @@ export function boxHighlightColor(data, width, highlighted, box) {
   return `${hex(best.r)}${hex(best.g)}${hex(best.b)}`;
 }
 
-/** Repairs OCR slips in web links ("https:/idoi.org", "htps:/7doi.org", "10.10 00/", "10.1038/5…" for "s…") so DOI checks still work. */
+/**
+ * Repairs common OCR slips so they are not graded as the student's mistakes:
+ *  - web links ("https:/idoi.org", "htps:/7doi.org", "https://dot.org", "10.10 00/", "10.1038/5…" for "s…", "/].midw" for "/j.midw");
+ *  - a period read as a comma after an initial ("W,, L" for "W., L"; "J.,, M" for "J., M");
+ *  - "etal" and a period lost before a comma ("et al, 2025" for "et al., 2025", also when the year wraps to the next line);
+ *  - a capital I read as a bar ("|").
+ */
 export function fixOcrText(text) {
   return String(text || '')
     .replace(/\s+/g, ' ')
     .trim()
-    .replace(/\bh?t?tps?:\s*[/\\|il17#'"“‘’]*\s*[il1]?\s*doi\.org\s*\/?\s*/gi, 'https://doi.org/')
+    .replace(/\bh?t?tps?:\s*[/\\|il17#'"“‘’]*\s*[il1]?\s*d[o0][il1t]\.org\s*\/?\s*/gi, 'https://doi.org/')
     .replace(/(doi\.org\/10\.\d+)\s+(\d)/g, '$1$2')
     .replace(/(doi\.org\/\S*\d)\s+(\d[\d-]*\b)/g, '$1$2')
-    .replace(/(doi\.org\/10\.1038\/)5(\d{4,5}-)/g, '$1s$2');
+    .replace(/(doi\.org\/10\.1038\/)5(\d{4,5}-)/g, '$1s$2')
+    .replace(/(\b10\.\d{4,9}\/\S*?)\](?=[\w.])/g, '$1j')
+    .replace(/\b([A-Z])\.?,,/g, '$1.,')
+    .replace(/\betal\b/g, 'et al')
+    .replace(/\bet al,(?=\s*(?:(?:19|20)\d{2}|$))/g, 'et al.,')
+    .replace(/(^|\s)\|(?=\s)/g, '$1I');
 }
 
 /**
@@ -271,17 +316,164 @@ export function ocrLinesToPdfPage(lines, toPage) {
   return { items, fills };
 }
 
-/** Flattens Tesseract's blocks → paragraphs → lines into [{ text, bbox, baseline }]. */
+/** Flattens Tesseract's blocks → paragraphs → lines into [{ text, bbox, baseline, words: [{ text, bbox }] }]. */
 export function tesseractLines(data) {
   const lines = [];
   for (const block of data?.blocks || []) {
     for (const para of block.paragraphs || []) {
       for (const line of para.lines || []) {
-        if (line.text && line.text.trim()) lines.push({ text: line.text, bbox: line.bbox, baseline: line.baseline });
+        if (line.text && line.text.trim()) {
+          lines.push({
+            text: line.text,
+            bbox: line.bbox,
+            baseline: line.baseline,
+            words: (line.words || []).filter((wd) => wd.text && wd.text.trim()).map((wd) => ({ text: wd.text, bbox: wd.bbox })),
+          });
+        }
       }
     }
   }
   return lines;
+}
+
+/**
+ * Turnitin's match marks on a similarity-report page, in page coordinates (y up):
+ *  - highlights: colored rectangles over matched words [{ color, x0, y0, x1, y1 }];
+ *  - badges: the small numbered labels at the start of each match [{ number, color, x0, y0, x1, y1 }].
+ * Badges are the colored shapes that hold a number from the page's text layer.
+ */
+export function turnitinOverlay(opList, OPS, textItems = []) {
+  const highlights = [];
+  const shapes = [];
+  if (!opList?.fnArray || !OPS) return { highlights, badges: [] };
+  const mul = (m, a) => [
+    m[0] * a[0] + m[2] * a[1],
+    m[1] * a[0] + m[3] * a[1],
+    m[0] * a[2] + m[2] * a[3],
+    m[1] * a[2] + m[3] * a[3],
+    m[0] * a[4] + m[2] * a[5] + m[4],
+    m[1] * a[4] + m[3] * a[5] + m[5],
+  ];
+  const apply = (m, x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+  let ctm = [1, 0, 0, 1, 0, 0];
+  let fill = null;
+  const stack = [];
+  let box = null;
+  for (let i = 0; i < opList.fnArray.length; i += 1) {
+    const fn = opList.fnArray[i];
+    const args = opList.argsArray[i];
+    if (fn === OPS.save) stack.push({ ctm, fill });
+    else if (fn === OPS.restore) ({ ctm, fill } = stack.pop() || { ctm, fill });
+    else if (fn === OPS.transform) ctm = mul(ctm, args);
+    else if (fn === OPS.setFillRGBColor) {
+      const rgb = typeof args?.[0] === 'string'
+        ? [1, 3, 5].map((k) => parseInt(args[0].replace(/^#/, '').padStart(7, '#').slice(k, k + 2), 16))
+        : Array.from(args || []).slice(0, 3).map(Number);
+      fill = rgb.length === 3 && rgb.every(Number.isFinite) ? rgb : null;
+    } else if (fn === OPS.setFillGray || fn === OPS.setFillCMYKColor || fn === OPS.setFillColorN) fill = null;
+    else if (fn === OPS.constructPath) {
+      const minMax = args?.[2];
+      box = null;
+      if (minMax && minMax.length === 4 && minMax.every(Number.isFinite)) {
+        const p = apply(ctm, minMax[0], minMax[1]);
+        const q = apply(ctm, minMax[2], minMax[3]);
+        box = { x0: Math.min(p[0], q[0]), x1: Math.max(p[0], q[0]), y0: Math.min(p[1], q[1]), y1: Math.max(p[1], q[1]) };
+      }
+    } else if (fn === OPS.fill || fn === OPS.eoFill || fn === OPS.fillStroke || fn === OPS.eoFillStroke) {
+      if (box && fill && Math.max(...fill) - Math.min(...fill) >= 40) {
+        const color = fill.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('');
+        const hgt = box.y1 - box.y0;
+        if (hgt >= 6 && hgt <= 24 && box.x1 - box.x0 >= 2) shapes.push({ color, ...box });
+      }
+      box = null;
+    } else if (fn === OPS.endPath || fn === OPS.stroke) box = null;
+  }
+  const numbers = textItems
+    .filter((it) => /^\d{1,3}$/.test(String(it.str || '').trim()) && it.transform)
+    .map((it) => ({ number: Number(it.str.trim()), x: it.transform[4] + (it.width || 0) / 2, y: it.transform[5] + (it.height || 6) / 3 }));
+  const badges = [];
+  for (const s of shapes) {
+    const num = s.x1 - s.x0 <= 24 && numbers.find((n) => n.x >= s.x0 && n.x <= s.x1 && n.y >= s.y0 && n.y <= s.y1);
+    if (num) badges.push({ number: num.number, ...s });
+    else highlights.push(s);
+  }
+  return { highlights, badges };
+}
+
+/**
+ * Marks which OCR words sit under a Turnitin highlight, and which match number each belongs to.
+ * `words` are [{ text, x0, y0, x1, y1 }] in page coordinates, in reading order.
+ * A highlight with a badge at its start begins a match; later highlights of the same color continue it.
+ * Returns the words as [{ text, match }] (match: the badge number, or null when not highlighted).
+ */
+export function markTurnitinWords(words, { highlights = [], badges = [] } = {}) {
+  // Order highlights top to bottom, left to right, and give each the number of the badge sitting on its start
+  const rows = [...highlights].sort((a, b) => b.y1 - a.y1 || a.x0 - b.x0);
+  const lastOfColor = {};
+  for (const r of rows) {
+    const badge = badges.find((bd) => bd.color === r.color && Math.abs(bd.x0 - r.x0) <= 4 && bd.y0 >= r.y1 - 6 && bd.y0 <= r.y1 + 6);
+    r.match = badge ? badge.number : lastOfColor[r.color] ?? null;
+    if (r.match !== null) lastOfColor[r.color] = r.match;
+  }
+  return words.map((wd) => {
+    const cx = (wd.x0 + wd.x1) / 2;
+    const cy = (wd.y0 + wd.y1) / 2;
+    const r = rows.find((h) => cx >= h.x0 - 1 && cx <= h.x1 + 1 && cy >= h.y0 - 2 && cy <= h.y1 + 2);
+    return { text: wd.text, match: r ? r.match : null };
+  });
+}
+
+/**
+ * Groups marked words (all pages, in reading order) into Turnitin matches:
+ * [{ number, matchedWords, pieces: [{ text, matchedWords, spanWords, hits }] }]. A match runs from its first highlighted word to its last;
+ * gaps of up to 2 unhighlighted words (a changed word) stay inside it.
+ */
+export function collectTurnitinMatches(markedWords = []) {
+  const matches = [];
+  let cur = null;
+  let gap = 0;
+  const close = () => {
+    if (!cur) return;
+    while (cur.words.length && cur.words[cur.words.length - 1].match === null) cur.words.pop();
+    matches.push({
+      number: cur.number,
+      text: cur.words.map((w) => w.text).join(' '),
+      matchedWords: cur.words.filter((w) => w.match !== null).length,
+      spanWords: cur.words.length,
+      // One character per word of `text`: 1 = highlighted, 0 = a changed word inside the match
+      hits: cur.words.map((w) => (w.match === null ? '0' : '1')).join(''),
+    });
+    cur = null;
+  };
+  for (const wd of markedWords) {
+    if (wd.match === null) {
+      if (cur) {
+        gap += 1;
+        if (gap > 2) close();
+        else cur.words.push(wd);
+      }
+      continue;
+    }
+    if (!cur || cur.number !== wd.match) {
+      close();
+      cur = { number: wd.match, words: [] };
+    }
+    gap = 0;
+    cur.words.push(wd);
+  }
+  close();
+  // A match can be highlighted in several places (separate pieces under one badge number): keep each piece,
+  // since copying is judged by the longest run of consecutive words, not by the match's total
+  const byNumber = new Map();
+  for (const m of matches) {
+    const piece = { text: m.text, matchedWords: m.matchedWords, spanWords: m.spanWords, hits: m.hits };
+    const prev = byNumber.get(m.number);
+    if (prev) {
+      prev.pieces.push(piece);
+      prev.matchedWords += m.matchedWords;
+    } else byNumber.set(m.number, { number: m.number, matchedWords: m.matchedWords, pieces: [piece] });
+  }
+  return [...byNumber.values()].sort((a, b) => a.number - b.number);
 }
 
 /**
@@ -479,7 +671,20 @@ export async function readPicturePages(pdf, pageIndexes, OPS, { opLists = {}, on
         ...l,
         color: boxHighlightColor(pixels.data, canvas.width, highlighted, l.bbox),
       }));
-      results.set(index, ocrLinesToPdfPage(lines, toPage));
+      const pageResult = ocrLinesToPdfPage(lines, toPage);
+      // Turnitin's match highlights are drawn over the picture: note which words they cover
+      const overlay = turnitinOverlay(opList, OPS, (await page.getTextContent()).items);
+      if (overlay.badges.length > 0) {
+        const words = lines.flatMap((l) =>
+          l.words.map((wd) => {
+            const [x0, ya] = toPage(wd.bbox.x0, wd.bbox.y0);
+            const [x1, yb] = toPage(wd.bbox.x1, wd.bbox.y1);
+            return { text: wd.text, x0: Math.min(x0, x1), x1: Math.max(x0, x1), y0: Math.min(ya, yb), y1: Math.max(ya, yb) };
+          }),
+        );
+        pageResult.turnitinWords = markTurnitinWords(words, overlay);
+      }
+      results.set(index, pageResult);
       page.cleanup();
       done += 1;
       onPage?.(done, pageIndexes.length);

@@ -226,8 +226,10 @@ function findEarlierSpelledTerm(textBefore, code) {
   const base = code.replace(/s$/, '');
   const knownRe = KNOWN_SPELLED_TERMS_FOR_ACRONYMS[code] || KNOWN_SPELLED_TERMS_FOR_ACRONYMS[base];
   if (knownRe) {
+    // A known term is matched exactly; letter-by-letter guessing would find false matches
+    // (a nearby phrase that merely starts with the same letters)
     const km = textBefore.match(knownRe);
-    if (km) return km[0];
+    return km ? km[0] : null;
   }
 
   // General initialism matcher for 3–6 letter acronyms (splitting hyphenated terms too)
@@ -541,10 +543,21 @@ export function runWritingConsistencyAnalysis(layer1, layer2, config = null) {
     // Deduct -0.5 if defined and then unnecessarily alternated with the spelled-out phrase.
     if (fullTermUsesLater >= 3 && acrUsesLater >= 1) {
       penalizedAcronymBases.add(base);
+      // Charge the section where the alternating starts: the first spelled-out use after the first definition
+      // (e.g. an Abstract that defines "SOC" and keeps writing "soil organic carbon")
+      const firstTermRe = new RegExp(`\\b${firstDef.term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b(?!\\s*\\()`, 'i');
+      const firstAlternation = paras.find((p) =>
+        p.index > firstDef.paraIdx
+          ? firstTermRe.test(p.text)
+          : p.index === firstDef.paraIdx && firstTermRe.test(p.text.slice(firstDef.defEnd)),
+      );
+      const alternationLoc = firstAlternation
+        ? `${sectionLabel(sectionCheck.paragraphSections[firstAlternation.index])} (Paragraph ${firstAlternation.index + 1}) and after`
+        : `Multiple paragraphs after ${afterTermAnchor.location}`;
       acronymErrors.push({
         categoryId: 'acronyms',
         acronymBase: base,
-        location: `Multiple paragraphs after ${afterTermAnchor.location}`,
+        location: alternationLoc,
         original: `Alternates between "${afterTermAnchor.term}" (${fullTermUsesLater}×) and "${acr}" (${acrUsesLater}×)`,
         explanation: `Unnecessarily alternates between the full term "${afterTermAnchor.term}" and its established abbreviation "${acr}" after definition.`,
         correction: `Use "${acr}" consistently after defining "${afterTermAnchor.term} (${acr})" on first use.`,
@@ -605,13 +618,23 @@ export function runWritingConsistencyAnalysis(layer1, layer2, config = null) {
         } else if (totalOccurrences >= 2) {
           undefinedReported.add(base);
           penalizedAcronymBases.add(base);
+          // Spelled out only later, without "(CODE)"? Say so: "PSS" used 3× before "Perceived Stress Scale"
+          const textAfter = [para.text.slice(am.index + code.length), ...paras.slice(pi + 1).map((p) => p.text)].join(' ');
+          const laterFullTerm = findEarlierSpelledTerm(textAfter, code);
+          const usesBefore = laterFullTerm
+            ? ([...paras.slice(0, pi).map((p) => p.text), para.text].join(' ').split(laterFullTerm)[0].match(new RegExp(`\\b${escRe(base)}s?\\b`, 'g')) || []).length
+            : 0;
           acronymErrors.push({
             categoryId: 'acronyms',
             acronymBase: base,
             location: loc,
             original: code,
-            explanation: `Acronym "${code}" is used ${totalOccurrences} times without being defined at first mention.`,
-            correction: `Spell out the full term followed by "(${code})" upon first use.`,
+            explanation: laterFullTerm
+              ? `Acronym "${code}" is used ${usesBefore > 1 ? `${usesBefore} times ` : ''}before "${laterFullTerm}" is spelled out, and the full term is never followed by "(${code})".`
+              : `Acronym "${code}" is used ${totalOccurrences} times without being defined at first mention.`,
+            correction: laterFullTerm
+              ? `Define "${laterFullTerm} (${code})" at its first use, then use "${code}".`
+              : `Spell out the full term followed by "(${code})" upon first use.`,
             deduction: acronymPts,
           });
         }
@@ -639,20 +662,28 @@ export function runWritingConsistencyAnalysis(layer1, layer2, config = null) {
   }
 
   // Check inconsistent cytokine/chemical notation (e.g., "tumor necrosis factor-alpha" vs "TNF-α" vs "TNF-alpha")
+  // "α" is not a word character, so the symbol form ends with a lookahead rather than \b
+  // ("TNF-a" is how text read from a page picture shows the symbol)
+  const tnfSymRe = /\bTNF-?(?:α|a)(?![A-Za-z0-9])/;
   const hasTnfFull = /\btumor necrosis factor[- ]alpha\b/i.test(fullTextMain);
-  const hasTnfSym = /\bTNF-?α\b/.test(fullTextMain);
+  const hasTnfSym = tnfSymRe.test(fullTextMain);
   const hasTnfAscii = /\bTNF-?alpha\b/i.test(fullTextMain);
   if (
     !penalizedAcronymBases.has('TNF') &&
-    ((hasTnfFull && hasTnfSym && !/tumor necrosis factor[- ]alpha\s*\(TNF-?α\)/i.test(fullTextMain)) || (hasTnfSym && hasTnfAscii))
+    ((hasTnfFull && hasTnfSym && !/tumor necrosis factor[- ]alpha\s*\(TNF-?(?:α|a|alpha)\)/i.test(fullTextMain)) || (hasTnfSym && hasTnfAscii))
   ) {
     penalizedAcronymBases.add('TNF');
+    const firstSymPara = paras.find((p) => tnfSymRe.test(p.text));
     acronymErrors.push({
       categoryId: 'acronyms',
       acronymBase: 'TNF',
-      location: 'Across manuscript',
+      location: firstSymPara
+        ? `${sectionLabel(sectionCheck.paragraphSections[firstSymPara.index])} (Paragraph ${firstSymPara.index + 1})`
+        : 'Across manuscript',
       original: 'Mixed forms of TNF-α / tumor necrosis factor-alpha',
-      explanation: 'Inconsistent abbreviation/symbol usage for tumor necrosis factor-alpha without a clear initial definition.',
+      explanation: hasTnfFull
+        ? 'Writes "tumor necrosis factor-alpha" without "(TNF-α)", then uses "TNF-α".'
+        : 'Inconsistent abbreviation/symbol usage for tumor necrosis factor-alpha without a clear initial definition.',
       correction: 'Define "tumor necrosis factor-alpha (TNF-α)" once on first use and use "TNF-α" consistently thereafter.',
       deduction: acronymPts,
     });
@@ -759,27 +790,43 @@ export function runWritingConsistencyAnalysis(layer1, layer2, config = null) {
     if (polishTipPts === 0) styleTips.push(tip);
   }
 
-  // f) Near-verbatim duplicated paragraphs across sections -> KEPT at -1.5!
+  // f) Near-verbatim duplicated paragraphs across sections -> KEPT at -1.5 per duplicated block!
+  //    Consecutive paragraphs pasted together (a 2-paragraph Discussion repeated under "Conclusion") are one
+  //    duplicated section: -1.5 once, charged where the copy sits.
   const longParas = paras.filter((p) => p.text.split(/\s+/).length >= 25);
-  const seenDupPairs = new Set();
+  const dupPairs = [];
   for (let i = 0; i < longParas.length; i += 1) {
     for (let j = i + 1; j < longParas.length; j += 1) {
       const sim = jaccardWords(longParas[i].text, longParas[j].text);
-      if (sim >= 0.72) {
-        const key = `${longParas[i].index}-${longParas[j].index}`;
-        if (!seenDupPairs.has(key)) {
-          seenDupPairs.add(key);
-          consistencyErrors.push({
-            categoryId: 'writing_consistency',
-            location: `${sectionLabel(sectionCheck.paragraphSections[longParas[i].index])} (Paragraph ${longParas[i].index + 1}) & ${sectionLabel(sectionCheck.paragraphSections[longParas[j].index])} (Paragraph ${longParas[j].index + 1})`,
-            original: `"${longParas[j].text.slice(0, 95)}…"`,
-            explanation: `Near-verbatim duplicated paragraph (${Math.round(sim * 100)}% word overlap) repeated across two sections of the manuscript.`,
-            correction: 'Remove the duplicated block and ensure each section appears once.',
-            deduction: dupParaPts,
-          });
-        }
-      }
+      if (sim >= 0.72) dupPairs.push({ a: longParas[i], b: longParas[j], sim, ai: i, bi: j });
     }
+  }
+  const dupBlocks = [];
+  for (const pair of dupPairs) {
+    const block = dupBlocks.find((bl) => {
+      const last = bl[bl.length - 1];
+      return pair.ai === last.ai + 1 && pair.bi === last.bi + 1;
+    });
+    if (block) block.push(pair);
+    else dupBlocks.push([pair]);
+  }
+  for (const block of dupBlocks) {
+    const first = block[0];
+    const last = block[block.length - 1];
+    const secOf = (p) => sectionLabel(sectionCheck.paragraphSections[p.index]);
+    const range = (x, y) => (x.index === y.index ? `Paragraph ${x.index + 1}` : `Paragraphs ${x.index + 1}–${y.index + 1}`);
+    const words = block.reduce((n, pr) => n + pr.b.text.split(/\s+/).length, 0);
+    const avgSim = Math.round((block.reduce((s, pr) => s + pr.sim, 0) / block.length) * 100);
+    consistencyErrors.push({
+      categoryId: 'writing_consistency',
+      // The copy (later position) first, so the deduction lands in the section that repeats earlier text
+      location: `${secOf(first.b)} (${range(first.b, last.b)}) repeats ${secOf(first.a)} (${range(first.a, last.a)})`,
+      sectionId: sectionCheck.paragraphSections[first.b.index],
+      original: `"${first.b.text.slice(0, 95)}…"`,
+      explanation: `Near-verbatim duplicated paragraph${block.length > 1 ? 's' : ''}: ${block.length > 1 ? `${block.length} paragraphs (~${words} words)` : `a paragraph (~${words} words)`} repeated (${avgSim}% word overlap) from another part of the paper.`,
+      correction: 'Remove the duplicated block and ensure each section appears once.',
+      deduction: dupParaPts,
+    });
   }
 
   // ---------------------------------------------------------------------------

@@ -5,6 +5,7 @@
 
 import { TOTAL_RUBRIC_POINTS, getLetterGrade, sanitizeParagraphTerms } from '../data/rubric.js';
 import { VERIFICATION_STATUS } from './sourceVerifier.js';
+import { subCriterionLabel } from './subCriteria.js';
 import {
   ERROR_CATEGORIES,
   formatSectionCanvasFeedback,
@@ -177,12 +178,22 @@ export function generateStudentMarkdownReport(student, config) {
     '',
     `## Master Rubric Section Breakdown (140 pts)`,
     '',
-    '| Section | Possible | Earned | Deducted | Concise Zero-Pushback Rationale |',
-    '|---|---:|---:|---:|---|',
+    '| Section | Possible | Earned | Deducted | Sub-criteria | Concise Zero-Pushback Rationale |',
+    '|---|---:|---:|---:|---|---|',
     ...eff.sections.map((sec, idx) => {
       const deductedLabel = sec.missingPoints > 0 ? `-${sec.missingPoints}` : '0';
+      const subText =
+        sec.subCriteria?.length && !sec.isOverridden ? sec.subCriteria.map((c) => subCriterionLabel(c)).join('; ') : '—';
+      const charged = (sec.subCriteria || []).filter((c) => c.deducted > 0);
       const rationaleText =
-        sec.deductionReasons?.length > 0
+        charged.length > 0 && !sec.isOverridden
+          ? charged
+              .map(
+                (c) =>
+                  `${c.name}: ${c.reasons.map((r) => `${r.category}${r.points ? ` (-${r.points})` : ''}: ${r.explanation}`).join(' ; ')}`,
+              )
+              .join(' ; ')
+          : sec.deductionReasons?.length > 0
           ? sec.deductionReasons
               .map((r) => `${r.category}${r.points ? ` (-${r.points})` : ''}: ${r.explanation}`)
               .join(' ; ')
@@ -193,9 +204,9 @@ export function generateStudentMarkdownReport(student, config) {
             : sec.strengths?.length
               ? `No points deducted. ${sec.strengths.join(' ')}`
               : 'No points deducted.';
-      return `| ${idx + 1}. ${escMd(sec.sectionTitle)} | ${sec.maxPoints} | ${sec.effectivePoints} | ${deductedLabel} | ${escMd(rationaleText)} |`;
+      return `| ${idx + 1}. ${escMd(sec.sectionTitle)} | ${sec.maxPoints} | ${sec.effectivePoints} | ${deductedLabel} | ${escMd(subText)} | ${escMd(rationaleText)} |`;
     }),
-    `| **Total** | **${TOTAL_RUBRIC_POINTS}** | **${eff.totalScore}** | **${eff.totalDeductions > 0 ? `-${eff.totalDeductions}` : '0'}** | **${eff.percentage}% — ${eff.letterGrade}** |`,
+    `| **Total** | **${TOTAL_RUBRIC_POINTS}** | **${eff.totalScore}** | **${eff.totalDeductions > 0 ? `-${eff.totalDeductions}` : '0'}** | | **${eff.percentage}% — ${eff.letterGrade}** |`,
     '',
     `## A. Overall Assignment Compliance`,
     '',

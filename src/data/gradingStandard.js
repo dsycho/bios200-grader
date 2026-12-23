@@ -29,6 +29,8 @@ export const LOCKED_GRADING_STANDARD = Object.freeze({
     verbatimMinWords: 15,
     verbatimDeduction: 2.0,
     verbatimBodyRange: Object.freeze([1.5, 2.0]),
+    // Turnitin matches of 10–14 words are flagged for paraphrase review (0 pts) rather than deducted
+    turnitinPatchwritingFlagOnly: true,
     sectionVoiceCaps: Object.freeze({
       abstract: 2,
       introduction: 2,
@@ -73,6 +75,9 @@ export const LOCKED_GRADING_STANDARD = Object.freeze({
     bibSystemicDeduction: 1.0,
     bibMechanicsDevelopingScore: 3.0,
     bibMechanicsDevelopingDeduction: 3.0,
+    // Bibliography 6a "Source Count & Type" is worth 8 points: unused/missing/duplicate entries, authenticity and
+    // recency, and the source and primary-research minimums together never take more than 8
+    sourceCountTypeCap: 8,
     sourceAuthenticityCap: 8,
     unusedMissingDuplicateCap: 8,
     fabricatedDeduction: 2.0,

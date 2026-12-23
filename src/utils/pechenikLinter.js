@@ -827,6 +827,13 @@ function parseSingleReferenceEntry(para, idx, declaredType, std = resolveGrading
     errors.push('Uses "et al." in the bibliography author list — Pechenik Literature Cited requires listing all authors rather than "et al.".');
   }
 
+  // Coauthors written initials-first ("Adams, R., T. Baker, L. Ng"): Pechenik puts every surname first
+  const reversedNames = authorBlock.match(/(?:^|,\s*|\band\s+)(?:[A-Z]\.\s*){1,3}[A-Z][a-z][A-Za-z'’-]+(?=\s*(?:,|$|\band\b))/g) || [];
+  if (reversedNames.length >= 2) {
+    const shown = reversedNames.slice(0, 2).map((n) => n.replace(/^,\s*|^and\s+/, '').trim()).join('", "');
+    errors.push(`Coauthor names written initials-first ("${shown}") — Pechenik lists every author as "Last, F.M.".`);
+  }
+
   // Check for spelled-out first names (e.g. "Erny, Daniel" or "Moser, Susanne C.")
   const spelledOutMatch = authorBlock.match(/\b([A-Z][A-Za-z'’-]{2,}),\s+([A-Z][a-z]{2,})(?:\s+[A-Z]\.?)?(?=,|$|\s+(?:and|&)\b)/);
   if (spelledOutMatch && !/^(?:Jr|Sr|II|III|IV|De|Van|Von|Del|La|Le)$/i.test(spelledOutMatch[2])) {

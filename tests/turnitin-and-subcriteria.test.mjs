@@ -1,0 +1,256 @@
+// Turnitin highlight matches, OCR repairs, and the rubric's sub-criterion scoring.
+// All names, titles, DOIs and prose here are made up.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { DEFAULT_CONFIG } from '../src/data/rubric.js';
+import { isTitleCaseHeading, repairOcrCitationNames } from '../src/utils/documentParser.js';
+import { cleanPageImage, fixOcrText, turnitinOverlay, markTurnitinWords, collectTurnitinMatches } from '../src/utils/pageOcr.js';
+import { runLayer1Analysis } from '../src/utils/complianceAndForensics.js';
+import { runLayer2Analysis } from '../src/utils/pechenikLinter.js';
+import { runWritingConsistencyAnalysis } from '../src/utils/writingConsistency.js';
+import { runStylometryAnalysis } from '../src/utils/stylometry.js';
+import { computeDeterministicBaseline } from '../src/utils/geminiGrader.js';
+import { buildSubCriteria, criterionForReason } from '../src/utils/subCriteria.js';
+import { generateStudentMarkdownReport } from '../src/utils/exporters.js';
+
+function gradePaper(paragraphs, metadata = {}) {
+  const paragraphMeta = paragraphs
+    .map((p) => (typeof p === 'string' ? { text: p } : p))
+    .map((p) => ({ highlightColor: null, italicSpans: null, hasHangingIndent: null, ...p }));
+  const paper = {
+    fileName: 'p.docx',
+    fileType: 'docx',
+    studentName: 'Sam Park',
+    rawText: paragraphMeta.map((p) => p.text).join('\n\n'),
+    paragraphMeta,
+    metadata: { fileType: 'docx', ...metadata },
+  };
+  const l1 = runLayer1Analysis(paper, DEFAULT_CONFIG);
+  const l2 = runLayer2Analysis(l1);
+  const wc = runWritingConsistencyAnalysis(l1, l2);
+  const baseline = computeDeterministicBaseline(paper, l1, l2, {}, runStylometryAnalysis(l1, l2, {}), DEFAULT_CONFIG, wc);
+  return { paper, l1, l2, wc, baseline };
+}
+
+const REFS = [
+  'Adams, R., Baker, T., and Ng, L. 2023. Soil fungi under drought. J. Plant Ecol. 16: 1-9. https://doi.org/10.1000/test.0001',
+  'Baker, T., and Ng, L. 2024. Fungal networks in dry soils. Soil Biol. 12: 20-31. https://doi.org/10.1000/test.0002',
+];
+const COPIED =
+  'the most widely studied network of fungal threads in temperate forests carries water between neighboring trees during the long dry summer months of each year';
+
+function paperWith(intro, body = 'Network size grew with rainfall in three field sites (Baker and Ng, 2024).') {
+  return [
+    { text: 'Abstract', isHeading: true },
+    { text: 'This review summarizes recent field studies of soil fungi and drought in forests. '.repeat(3).trim() },
+    { text: 'Introduction', isHeading: true },
+    { text: intro },
+    { text: 'Theme 1: Fungal Networks Move Water', isHeading: true },
+    { text: body },
+    { text: 'Bibliography', isHeading: true },
+    ...REFS.map((text) => ({ text })),
+  ];
+}
+
+test('Turnitin overlay: highlight rectangles and numbered badges are read from the page drawing', async () => {
+  const { OPS } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const rect = (x0, y0, x1, y1) => [OPS.constructPath, [[], [], [x0, y0, x1, y1]]];
+  const ops = [
+    [OPS.save, null],
+    [OPS.setFillRGBColor, [232, 12, 215]],
+    rect(98, 700, 110, 712), // badge "7", sitting on the highlight's start
+    [OPS.fill, null],
+    rect(100, 688, 400, 700), // first highlighted line
+    [OPS.fill, null],
+    rect(72, 674, 250, 686), // its second line
+    [OPS.fill, null],
+    [OPS.setFillRGBColor, [20, 20, 20]],
+    rect(72, 600, 400, 612), // a dark rule: not a highlight
+    [OPS.fill, null],
+    [OPS.restore, null],
+  ];
+  const opList = { fnArray: ops.map((o) => o[0]), argsArray: ops.map((o) => o[1]) };
+  const overlay = turnitinOverlay(opList, OPS, [{ str: '7', transform: [1, 0, 0, 1, 101, 703], width: 5, height: 7 }]);
+  assert.deepEqual(overlay.badges.map((b) => [b.number, b.color]), [[7, 'e80cd7']]);
+  assert.equal(overlay.highlights.length, 2);
+
+  const words = [
+    { text: 'Our', x0: 72, y0: 690, x1: 92, y1: 698 },
+    { text: 'fungal', x0: 104, y0: 690, x1: 140, y1: 698 },
+    { text: 'threads', x0: 144, y0: 690, x1: 180, y1: 698 },
+    { text: 'carry', x0: 74, y0: 676, x1: 100, y1: 684 },
+    { text: 'water.', x0: 104, y0: 676, x1: 140, y1: 684 },
+    { text: 'Later', x0: 300, y0: 676, x1: 330, y1: 684 },
+  ];
+  const marked = markTurnitinWords(words, overlay);
+  assert.deepEqual(marked.map((w) => w.match), [null, 7, 7, 7, 7, null]);
+  const matches = collectTurnitinMatches(marked);
+  assert.deepEqual(matches, [
+    { number: 7, matchedWords: 4, pieces: [{ text: 'fungal threads carry water.', matchedWords: 4, spanWords: 4, hits: '1111' }] },
+  ]);
+});
+
+test('Turnitin matches: one changed word stays inside a match; a long gap ends it', () => {
+  const w = (text, match) => ({ text, match });
+  const marked = [w('a', 3), w('b', 3), w('changed', null), w('c', 3), w('x', null), w('y', null), w('z', null), w('d', 3)];
+  const [m] = collectTurnitinMatches(marked);
+  assert.equal(m.pieces.length, 2);
+  assert.deepEqual(m.pieces[0], { text: 'a b changed c', matchedWords: 3, spanWords: 4, hits: '1101' });
+  assert.equal(m.matchedWords, 4);
+});
+
+test('Grading Turnitin matches: 15+ copied words cost the section’s Voice & Originality; 10–14 words are flagged only', () => {
+  const intro = `Fungal threads matter because ${COPIED} (Adams et al., 2023). Our review asks how drought changes these networks.`;
+  const body =
+    'Network size grew with rainfall in three field sites, and the trees linked by the largest networks kept more of their leaves through the summer (Baker and Ng, 2024).';
+  const { baseline } = gradePaper(paperWith(intro, body), {
+    turnitinMatches: [
+      { number: 4, matchedWords: 26, pieces: [{ text: COPIED, matchedWords: 26, spanWords: 26, hits: '1'.repeat(26) }] },
+      {
+        number: 9,
+        matchedWords: 12,
+        pieces: [{ text: 'the trees linked by the largest networks kept more of their leaves through', matchedWords: 13, spanWords: 13, hits: '1'.repeat(13) }],
+      },
+    ],
+  });
+  const sec = (id) => baseline.rubricScores.find((s) => s.sectionId === id);
+  const introVoice = sec('introduction').subCriteria.find((c) => c.id === 'intro_voice');
+  assert.equal(introVoice.earnedPoints, 0, 'Scientific Voice & Originality 0/2');
+  assert.match(introVoice.reasons[0].explanation, /Turnitin match #4/);
+  assert.ok(!sec('introduction').strengths.some((g) => /Own words/.test(g)), 'No "own words" praise next to copying');
+  assert.equal(sec('body').subCriteria.find((c) => c.id === 'body_voice').deducted, 0, 'The 13-word match costs nothing');
+  assert.ok(sec('body').coachingTips.some((t) => /Turnitin match #9/.test(t) && /paraphrase review/.test(t)));
+  assert.ok(baseline.academicIntegrityFindings.some((f) => /Paraphrase Review Flag/.test(f.type)));
+});
+
+test('Sub-criteria: each deduction lands under its rubric row, and a row never loses more than its points', () => {
+  assert.equal(criterionForReason('abstract', { category: 'Acronyms' }), 'abs_mechanics');
+  assert.equal(criterionForReason('introduction', { category: 'Citation punctuation & placement' }), 'intro_flow');
+  assert.equal(criterionForReason('body', { category: 'Acronyms' }), 'body_voice');
+  assert.equal(criterionForReason('body', { category: 'Citation year mismatch' }), 'body_citations');
+  assert.equal(criterionForReason('discussion', { category: 'Writing consistency' }), 'disc_flow');
+  assert.equal(criterionForReason('bibliography', { category: 'Source minimum' }), 'bib_sources');
+  assert.equal(criterionForReason('bibliography', { category: 'Pechenik formatting' }), 'bib_pechenik');
+  assert.equal(criterionForReason('bibliography', { category: 'Bibliography mechanics (6c)' }), 'bib_mechanics');
+
+  const rows = buildSubCriteria('bibliography', [
+    { category: 'Unused / missing / duplicate refs', points: 6, explanation: 'x' },
+    { category: 'Source minimum', points: 4, explanation: 'y' },
+    { category: 'Pechenik formatting', points: 1, explanation: 'z' },
+  ]);
+  assert.deepEqual(rows.map((r) => [r.id, r.earnedPoints, r.capped]), [
+    ['bib_sources', 0, true],
+    ['bib_pechenik', 5, false],
+    ['bib_mechanics', 6, false],
+  ]);
+});
+
+test('Bibliography 6a: source-count deductions together stop at 8 points', () => {
+  const body = 'Drought shrank fungal networks in one site (Adams et al., 2023).';
+  const refs = [
+    ...REFS,
+    'Cole, P., and Diaz, M. 2015. An older listed study. Ecol. Lett. 8: 1-5. https://doi.org/10.1000/test.0003',
+    'Diaz, M. 2016. Another listed study nobody cites. Ecol. Lett. 9: 6-9. https://doi.org/10.1000/test.0004',
+  ];
+  const paras = paperWith('Fungi move water between trees (Baker and Ng, 2024).', body).slice(0, -2).concat(refs.map((text) => ({ text })));
+  const { baseline } = gradePaper(paras);
+  const bib = baseline.rubricScores.find((s) => s.sectionId === 'bibliography');
+  const sources = bib.subCriteria.find((c) => c.id === 'bib_sources');
+  assert.equal(sources.deducted, 8, 'unused entries and the source minimum ask for more than 8');
+  const others = bib.subCriteria.filter((c) => c.id !== 'bib_sources').reduce((sum, c) => sum + c.deducted, 0);
+  assert.equal(bib.earnedPoints, 20 - 8 - others, 'only 6a is capped; 6b and 6c are scored on their own');
+});
+
+test('Bibliography: coauthors written initials-first are flagged once per entry', () => {
+  const paras = paperWith('Fungi move water between trees (Adams et al., 2023; Baker and Ng, 2024).');
+  paras[paras.length - 2] = {
+    text: 'Adams, R., T. Baker, L. Ng, and P. Cole. 2023. Soil fungi under drought. J. Plant Ecol. 16: 1-9. https://doi.org/10.1000/test.0001',
+  };
+  const { baseline } = gradePaper(paras);
+  const errs = baseline.errorsByCategory.pechenik_bibliography.map((e) => e.explanation);
+  assert.equal(errs.filter((e) => /initials-first/.test(e)).length, 1, errs.join(' | '));
+});
+
+test('Acronyms: a symbol used before its long form, and a long form never followed by the symbol', () => {
+  const intro =
+    'Inflammation rises after birth, and TNF-α is one marker. Tumor necrosis factor-alpha also rises with stress (Adams et al., 2023). Our review asks how exercise changes this.';
+  const body =
+    'PSS scores fell after the program (Baker and Ng, 2024). PSS cutoffs differed by site. Lower PSS scores lasted six months. The Perceived Stress Scale was used in every trial.';
+  const { wc } = gradePaper(paperWith(intro, body));
+  const msgs = wc.acronymErrors.map((e) => e.explanation);
+  assert.ok(msgs.some((m) => /"tumor necrosis factor-alpha" without "\(TNF-α\)"/.test(m) || /TNF/.test(m)), msgs.join(' | '));
+  assert.ok(msgs.some((m) => /"PSS" is used 3 times before "Perceived Stress Scale" is spelled out/.test(m)), msgs.join(' | '));
+});
+
+test('Writing consistency: two paragraphs pasted together under another heading are one -1.5 deduction', () => {
+  const p1 =
+    'Exercise programs during pregnancy lowered later symptom scores in most trials, and the benefit held when sessions were supervised and lasted at least twelve weeks across sites (Adams et al., 2023).';
+  const p2 =
+    'Fungal network studies remain small, use different outcome scales, and rarely follow participants for more than one season, which limits how far these findings can be generalized (Baker and Ng, 2024).';
+  const paras = [
+    ...paperWith('Fungi move water between trees (Adams et al., 2023). Our review asks how drought changes this.', p1).slice(0, 6),
+    { text: p2 },
+    { text: 'Discussion', isHeading: true },
+    { text: p1 },
+    { text: p2 },
+    { text: 'Bibliography', isHeading: true },
+    ...REFS.map((text) => ({ text })),
+  ];
+  const { wc, baseline } = gradePaper(paras);
+  const dup = wc.consistencyErrors.filter((e) => /duplicated paragraph/i.test(e.explanation));
+  assert.equal(dup.length, 1);
+  assert.equal(dup[0].deduction, 1.5);
+  const disc = baseline.rubricScores.find((s) => s.sectionId === 'discussion');
+  assert.equal(disc.subCriteria.find((c) => c.id === 'disc_flow').earnedPoints, 1.5);
+});
+
+test('Report export: the section table lists each sub-criterion with its points', () => {
+  const intro = `Fungal threads matter because ${COPIED} (Adams et al., 2023). Our review asks how drought changes these networks.`;
+  const { paper, l1, l2, wc, baseline } = gradePaper(paperWith(intro), {
+    turnitinMatches: [{ number: 4, matchedWords: 26, pieces: [{ text: COPIED, matchedWords: 26, spanWords: 26, hits: '1'.repeat(26) }] }],
+  });
+  const md = generateStudentMarkdownReport(
+    { studentName: 'Sam Park', paperTitle: 'Soil Fungi', fileName: paper.fileName, layer1: l1, layer2: l2, grading: baseline, writingConsistency: wc, verifications: {} },
+    DEFAULT_CONFIG,
+  );
+  assert.match(md, /Scientific Voice & Originality \(No Direct Quotes\) \(0\/2, -2\)/);
+  const canvas = baseline.rubricScores.find((s) => s.sectionId === 'introduction').canvasFeedback;
+  assert.match(canvas, /Point Deductions:\nScientific Voice & Originality \(No Direct Quotes\) \(0\/2, -2\):\n- Originality \/ copying \(-2 pts\)/);
+});
+
+test('OCR repairs: lost periods, doubled commas, and misread link hosts', () => {
+  assert.equal(fixOcrText('(Adams etal, 2023)'), '(Adams et al., 2023)');
+  assert.equal(fixOcrText('as shown (Adams et al,'), 'as shown (Adams et al.,');
+  assert.equal(fixOcrText('Ng, L,, and Cole, P.'), 'Ng, L., and Cole, P.');
+  assert.equal(fixOcrText('https://dot.org/10.1000/test.0002'), 'https://doi.org/10.1000/test.0002');
+  assert.equal(fixOcrText('https://doi.org/10.1000/].soil.2021'), 'https://doi.org/10.1000/j.soil.2021');
+});
+
+test('OCR: an underline under a link is erased so the words above it can be read', () => {
+  const W = 400;
+  const H = 120;
+  const data = new Uint8ClampedArray(W * H * 4).fill(255);
+  const paint = (x0, y0, x1, y1) => {
+    for (let y = y0; y < y1; y += 1) for (let x = x0; x < x1; x += 1) data.set([20, 20, 200, 255], (y * W + x) * 4);
+  };
+  for (let x = 30; x < 370; x += 10) paint(x, 40, x + 3, 70); // letters
+  paint(30, 74, 370, 76); // a 2-pixel underline
+  const { ink } = cleanPageImage(data, W, H, { dpi: 200 });
+  assert.equal(ink[75 * W + 200], 0, 'the underline is gone');
+  assert.equal(ink[55 * W + 31], 1, 'the letters stay');
+});
+
+test('Headings and misread surnames in OCR text', () => {
+  assert.equal(isTitleCaseHeading('Exercise Lowers Symptom Scores in New Mothers'), true);
+  assert.equal(isTitleCaseHeading('Exercise lowers symptom scores in new mothers.'), false);
+  assert.equal(isTitleCaseHeading('Adams et al. (2023) Found Lower Scores'), false);
+
+  const paras = [
+    { text: 'Water moved between trees (Rnoore et al., 2023) in every plot.' },
+    { text: 'Bibliography', isHeading: true },
+    { text: 'Moore, R., and Ng, L. 2023. Soil fungi. J. Plant Ecol. 16: 1-9. https://doi.org/10.1000/test.0001' },
+  ];
+  assert.equal(repairOcrCitationNames(paras), 1);
+  assert.equal(paras[0].text, 'Water moved between trees (Moore et al., 2023) in every plot.');
+});
