@@ -187,12 +187,14 @@ test('4. "prove" / "proved" / "proven" rule: -0.5 for 1x, -1.0 flat paper-wide c
   assert.equal(proveSectionReasons[0].points, 1);
 });
 
-test('5. Acronyms: earlier full term without "(ACRONYM)" + later bare acronym deducts -0.5; defined-but-unused is 0 pts', () => {
+test('5. Acronyms: earlier full term without "(ACRONYM)" + later bare acronym deducts -0.5; defined-but-unused is 0 pts; Abstract->Intro nuance', () => {
   const { wc, baseline } = runFullPipeline([
     { text: 'Abstract', isHeading: true },
-    'Blood-brain barrier (BBB) integrity is mentioned here as background context.',
+    'Blood-brain barrier (BBB) integrity and HPA signaling are summarized here as background context.',
+    { text: 'Introduction', isHeading: true },
+    'Stress signals travel along the hypothalamic-pituitary-adrenal (HPA) axis and shape immune outcomes (Adams and Lee, 2023).',
     { text: 'Body', isHeading: true },
-    'Clinical studies examine how polycystic ovarian syndrome alters endocrine signaling and insulin resistance (Adams and Lee, 2023).',
+    'Clinical studies examine how polycystic ovarian syndrome alters endocrine signaling and HPA activity (Adams and Lee, 2023).',
     { text: 'Faith and Science Integration', isHeading: true },
     'Caring for women living with PCOS motivates compassionate clinical stewardship.',
     { text: 'Bibliography', isHeading: true },
@@ -207,7 +209,24 @@ test('5. Acronyms: earlier full term without "(ACRONYM)" + later bare acronym de
     !wc.acronymErrors.some((e) => /BBB/.test(e.original)),
     'Defined-but-unused acronym (BBB) must NOT be penalized',
   );
+  assert.ok(
+    !wc.acronymErrors.some((e) => /HPA/.test(e.original)),
+    'HPA used in Abstract and defined in Introduction must NOT be penalized (0 pts)',
+  );
   assert.equal(baseline.deductionSummary.find((r) => r.id === 'acronyms').points, 0.5);
+
+  // Undefined entering Body (only defined in Discussion) MUST deduct -0.5
+  const lateDef = runFullPipeline([
+    { text: 'Abstract', isHeading: true },
+    'HPA signaling is summarized here.',
+    { text: 'Body', isHeading: true },
+    'HPA signaling shifted across cohorts (Adams and Lee, 2023).',
+    { text: 'Discussion', isHeading: true },
+    'The hypothalamic-pituitary-adrenal (HPA) axis merits further study.',
+    { text: 'Bibliography', isHeading: true },
+    VALID_REF('Adams', 2023),
+  ]);
+  assert.equal(lateDef.baseline.deductionSummary.find((r) => r.id === 'acronyms').points, 0.5);
 });
 
 test('6. Year mismatches: -0.5 isolated / -1.0 systemic under Body Citation Mechanics; anti-double-penalty enforced', () => {

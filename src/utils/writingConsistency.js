@@ -578,6 +578,11 @@ export function runWritingConsistencyAnalysis(layer1, layer2) {
           });
         }
       } else if (para.index < defs[0].paraIdx && !penalizedAcronymBases.has(base)) {
+        // Abstract vs. Introduction nuance: do NOT penalize an acronym used in the Abstract if defined in the Introduction;
+        // still deduct -0.5 if left undefined entering the Body/Discussion.
+        if (sec === 'abstract' && defs[0].section === 'introduction') {
+          continue;
+        }
         undefinedReported.add(base);
         penalizedAcronymBases.add(base);
         acronymErrors.push({

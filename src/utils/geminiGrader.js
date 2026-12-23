@@ -1406,8 +1406,8 @@ LOCKED BIOS 200 CLASS GRADING STANDARD & PHILOSOPHY:
    - *et al.* italicization exception: consistently italicized (*et al.*) or consistently plain (et al.) = 0 pts; alternating = -1.0; malformed ("et. al.", "et al") = deduct.
 9. Waived Style/Polish Items (0 pts, comment-only tips ONLY) vs. Kept Consistency Deductions:
    - WAIVE (0 pts): prose spelling/typos, straight vs. curly apostrophes, US vs. UK spelling mixing, hyphenation mixing, ordinals ("3rd" vs. "third"), colon spacing after volume/issue, clumped/end-of-block citations within cited blocks, document page-numbering errors, and orphaned headings.
-   - KEEP: -0.5 for misspelled author surnames or corrupted reference authors; -0.5 per distinct acronym error (undefined before first use, earlier full term without "(ACRONYM)" followed by bare acronym later, or alternating full term and acronym — NO penalty for defined-but-unused acronyms); -1.5 for duplicated paragraphs/sections; -0.5 for binomial nomenclature capitalization/italicization errors.
-10. Formatting in Feedback: ALWAYS spell out "Paragraph" / "Paragraphs" (NEVER abbreviate as "Para").
+   - KEEP: -0.5 for misspelled author surnames or corrupted reference authors; -0.5 per distinct acronym error (undefined before first use, earlier full term without "(ACRONYM)" followed by bare acronym later, or alternating full term and acronym — NO penalty for defined-but-unused acronyms; Abstract vs. Introduction nuance: do NOT penalize an acronym for not being defined in the Abstract if it is defined in the Introduction, but deduct -0.5 if left undefined entering Body/Discussion); -1.5 for duplicated paragraphs/sections; -0.5 for binomial nomenclature capitalization/italicization errors.
+10. Formatting in Feedback: ALWAYS spell out "Paragraph" / "Paragraphs" (NEVER abbreviate as "Para"). Clearly separate point deductions from no-penalty coaching tips.
 11. Avoid double-penalizing the same underlying error across categories unless it independently violates multiple rubric criteria.
 
 BIOS 200 MASTER RUBRIC (140 POINTS TOTAL):
