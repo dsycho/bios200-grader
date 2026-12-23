@@ -166,6 +166,19 @@ export default function App() {
         setSelectedId(parsedRecords[0].id);
       }
       if (failures.length > 0) setUploadError(failures.join('\n'));
+      // Check every bibliography against CrossRef/OpenAlex right away (sends only the reference list), one paper
+      // at a time so a class set doesn't flood the services; each grade updates when its check finishes
+      if (config.autoVerifySources !== false && parsedRecords.length > 0) {
+        (async () => {
+          for (const record of parsedRecords) {
+            try {
+              await handleVerifyAllSources(record.id, record);
+            } catch {
+              // a failed check leaves that paper unverified; Verify All can be run again by hand
+            }
+          }
+        })();
+      }
     } catch (err) {
       setUploadError(err?.message || 'Failed to parse one or more documents.');
     } finally {
@@ -207,8 +220,9 @@ export default function App() {
     );
   };
 
-  const handleVerifyAllSources = async (studentId) => {
-    const target = students.find((s) => s.id === studentId);
+  const handleVerifyAllSources = async (studentId, record = null) => {
+    // `record` lets a paper be verified right after upload, before it is in `students`
+    const target = record || students.find((s) => s.id === studentId);
     if (!target) return;
     const refs = target.layer2.references;
     if (refs.length === 0) return;
@@ -487,6 +501,7 @@ export default function App() {
                     onRunGemini={handleRunGemini}
                     onUpdatePointOverride={handleUpdatePointOverride}
                     onResetOverrides={handleResetOverrides}
+                    verifyingProgress={verifyingByStudent[selectedStudent.id] || null}
                     onAddRowDeduction={handleAddRowDeduction}
                     onRemoveRowDeduction={handleRemoveRowDeduction}
                     onExportMarkdown={handleExportStudentMarkdown}

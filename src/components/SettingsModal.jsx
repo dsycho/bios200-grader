@@ -14,6 +14,7 @@ export default function SettingsModal({ config, onSave, onClose }) {
       recencyYears: Math.max(1, Number(draft.recencyYears) || 10),
       minPrimary: Number(draft.minPrimary) === 4 ? 4 : 5,
       minReviews: Math.max(0, Number(draft.minReviews) || 2),
+      autoVerifySources: draft.autoVerifySources !== false,
       geminiApiKey: (draft.geminiApiKey || '').trim(),
       geminiModel: draft.geminiModel || 'gemini-helium',
     });
@@ -163,6 +164,24 @@ export default function SettingsModal({ config, onSave, onClose }) {
                 </button>
               </div>
             </div>
+
+            {/* Verify every bibliography on upload */}
+            <label className="flex items-start gap-2 pt-1 cursor-pointer">
+              <input
+                id="chk-auto-verify"
+                type="checkbox"
+                checked={draft.autoVerifySources !== false}
+                onChange={(e) => setDraft({ ...draft, autoVerifySources: e.target.checked })}
+                className="mt-0.5 accent-[#9B1C2E]"
+              />
+              <span className="text-xs text-[#1C1F24]">
+                <span className="font-medium block">Verify sources automatically after upload</span>
+                <span className="text-[11px] text-[#707884]">
+                  Runs Verify All for each paper as soon as it loads. Only the reference list (authors, titles, DOIs) is
+                  sent to CrossRef and OpenAlex; the paper's text stays in your browser.
+                </span>
+              </span>
+            </label>
           </section>
 
           <hr className="border-[#E3E0D7]" />

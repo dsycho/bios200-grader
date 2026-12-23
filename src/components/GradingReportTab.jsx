@@ -116,6 +116,7 @@ export default function GradingReportTab({
   onResetOverrides,
   onAddRowDeduction,
   onRemoveRowDeduction,
+  verifyingProgress = null,
   onExportMarkdown,
   onOpenSettings,
 }) {
@@ -204,6 +205,14 @@ export default function GradingReportTab({
         <div className="p-2.5 rounded-lg bg-[#FEF2F2] border border-[#FECACA] text-xs text-[#991B1B] flex items-start gap-2">
           <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
           <span>{geminiError}</span>
+        </div>
+      )}
+
+      {verifyingProgress && (
+        <div id="verify-progress-note" className="p-2 rounded-lg bg-[#EFF6FF] border border-[#BFDBFE] text-[11px] text-[#1E3A8A] flex items-center gap-2">
+          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+          Checking sources against CrossRef/OpenAlex… {verifyingProgress.completed}/{verifyingProgress.total}. The score
+          updates when the check finishes.
         </div>
       )}
 
