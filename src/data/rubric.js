@@ -18,6 +18,8 @@ export const DEFAULT_CONFIG = {
   recencyYears: LOCKED_GRADING_STANDARD.defaults.recencyYears,
   minPrimary: LOCKED_GRADING_STANDARD.defaults.minPrimary, // Toggleable: 5 (default) or 4
   minReviews: LOCKED_GRADING_STANDARD.defaults.minReviews,
+  // Verify every bibliography against CrossRef/OpenAlex as soon as a paper is uploaded
+  autoVerifySources: true,
   geminiApiKey: '',
   geminiModel: 'gemini-helium',
 };
