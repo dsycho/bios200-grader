@@ -697,35 +697,46 @@ export function computeDeterministicBaseline(
       if (!sectionItems[secId]) sectionItems[secId] = [];
       sectionItems[secId].push({ ...f, applied });
 
-      const label = f.severity === 'verbatim' ? 'Verbatim copying' : 'Patchwriting';
+      const label =
+        f.severity === 'verbatim'
+          ? 'Verbatim copying'
+          : f.severity === 'mirroring'
+            ? 'Insufficient paraphrasing (mirrors the source sentence)'
+            : 'Insufficient paraphrasing / patchwriting';
       const matchedWhere = f.source === 'turnitin' ? `highlighted as ${f.sourceLabel}` : `matching ${f.sourceLabel} abstract`;
       addError('academic_integrity', {
         location: `${f.section} (Paragraph ${f.paragraphIndex + 1})`,
         original: `"${f.passage}"`,
-        explanation: f.flagOnly
-          ? `Flag for paraphrase review (0 pts): ${f.nonTechnicalWords} non-technical words ${matchedWhere} (10–14-word patchwriting range).`
-          : `${label} (${f.nonTechnicalWords} consecutive non-technical words ${matchedWhere}; excludes technical/statistical terms and Scripture).${applied < f.deduction ? ' (Capped at section Voice & Originality maximum.)' : ''}`,
-        correction: 'Rewrite the idea completely in original scientific prose and cite the source without reproducing source phrasing.',
+        explanation: f.isDefinition
+          ? `Basic definition close to the source (0 pts until verified): ${matchedWhere}. Check the source text: -0.5 if it matches a cited article or uncited web/student wording.`
+          : f.flagOnly
+          ? `Close wording (0 pts): ${matchedWhere}.`
+          : `${label} (${matchedWhere}).${f.integrityFlag ? ' Two or more sentences copied in a row: academic-integrity flag.' : ''}${applied < f.deduction ? ' (Capped at section Voice & Originality maximum.)' : ''}`,
+        correction: 'Paraphrase completely in your own words and sentence structure, with no quotes outside Scripture.',
         deduction: applied,
         isTip: Boolean(f.flagOnly),
       });
       if (f.flagOnly) {
         addSectionTip(
           inferRubricSectionId(f.section, 'body'),
-          `Paragraph ${f.paragraphIndex + 1}: ${f.nonTechnicalWords} words match ${f.sourceLabel} ("${f.passage.slice(0, 70)}${f.passage.length > 70 ? '…' : ''}") — reword in your own phrasing (0 pts, paraphrase review).`,
+          f.isDefinition
+            ? `Paragraph ${f.paragraphIndex + 1}: a definition close to ${f.sourceLabel} ("${f.passage.slice(0, 70)}${f.passage.length > 70 ? '…' : ''}") — define it completely in your own words and sentence structure (0 pts; instructor: verify the source).`
+            : `Paragraph ${f.paragraphIndex + 1}: close to ${f.sourceLabel} ("${f.passage.slice(0, 70)}${f.passage.length > 70 ? '…' : ''}") — paraphrase completely in your own words and sentence structure (0 pts).`,
         );
       }
     }
 
     if (totalIntegrityPts > 0) {
       const verbatimCount = abstractOverlapFindings.filter((f) => f.severity === 'verbatim').length;
-      const patchCount = abstractOverlapFindings.filter((f) => f.severity === 'patchwriting' && !f.flagOnly).length;
+      const patchCount = abstractOverlapFindings.filter(
+        (f) => (f.severity === 'patchwriting' || f.severity === 'mirroring') && !f.flagOnly,
+      ).length;
       addSummaryDeduction(
         'academic_integrity',
         totalIntegrityPts,
         [
-          verbatimCount ? `${verbatimCount} verbatim copied span(s) (${std.originality.verbatimMinWords}+ non-technical words)` : '',
-          patchCount ? `${patchCount} patchwriting span(s) (${std.originality.patchwritingMinWords}–${std.originality.patchwritingMaxWords} non-technical words)` : '',
+          verbatimCount ? `${verbatimCount} verbatim copied span(s)` : '',
+          patchCount ? `${patchCount} insufficiently paraphrased span(s)` : '',
         ]
           .filter(Boolean)
           .join(', ') + '.',
@@ -735,17 +746,18 @@ export function computeDeterministicBaseline(
         const secPts = sectionUsed[secId] || 0;
         if (secPts <= 0) continue;
         const charged = items.filter((x) => x.applied > 0);
-        const maxWords = Math.max(...charged.map((x) => x.nonTechnicalWords));
-        const turnitinItems = charged.filter((x) => x.source === 'turnitin');
+        const kindOf = (x) => (x.severity === 'verbatim' ? 'verbatim copying' : 'insufficient paraphrasing');
+        const whereOf = (x) => (x.source === 'turnitin' ? `Turnitin match #${x.matchNumber}` : x.sourceLabel);
         addSectionReason(
           secId,
           'Originality / copying',
           secPts,
-          turnitinItems.length === charged.length
-            ? turnitinItems
-                .map((x) => `${x.nonTechnicalWords} words copied without quotation marks (Turnitin match #${x.matchNumber}: "${x.passage.slice(0, 60)}…")`)
-                .join(' · ') + '.'
-            : `${charged.length} unquoted span(s) matching source text (up to ${maxWords} consecutive non-technical words).`,
+          charged
+            .map(
+              (x) =>
+                `${kindOf(x)} (${whereOf(x)}: "${x.passage.slice(0, 60)}…")${x.integrityFlag ? ' — academic-integrity flag: 2+ sentences copied in a row' : ''}`,
+            )
+            .join(' · ') + '. Paraphrase completely in your own words and sentence structure, with no quotes outside Scripture.',
         );
       }
     }
@@ -1661,9 +1673,13 @@ export function computeDeterministicBaseline(
       ...abstractOverlapFindings.map((f) => ({
         type: f.severity === 'verbatim'
           ? `Confirmed Copying (${std.originality.verbatimMinWords}+ non-technical words)`
-          : f.flagOnly
-            ? `Paraphrase Review Flag (${std.originality.patchwritingMinWords}–${std.originality.patchwritingMaxWords} words, 0 pts)`
-            : `Insufficient Paraphrasing / Patchwriting (${std.originality.patchwritingMinWords}–${std.originality.patchwritingMaxWords} words)`,
+          : f.isDefinition
+            ? 'Basic Definition (0 pts until verified against the source; -0.5 if it matches a cited article or uncited web/student wording)'
+            : f.flagOnly
+            ? `Short Overlap (under ${std.originality.patchwritingMinWords} consecutive words, 0 pts)`
+            : f.severity === 'mirroring'
+              ? `Structural Mirroring (under ${std.originality.patchwritingMinWords} consecutive words, ${Math.round((std.originality.structuralMirroringShare ?? 0.75) * 100)}%+ of the passage matched)`
+              : `Insufficient Paraphrasing / Patchwriting (${std.originality.patchwritingMinWords}–${std.originality.patchwritingMaxWords} words)`,
         passage: f.passage,
         source: f.sourceLabel,
         section: f.section,
@@ -1792,8 +1808,11 @@ LOCKED BIOS 200 CLASS GRADING STANDARD & PHILOSOPHY (${std.version}):
 4. Introduction Extrapolation: Extrapolating from a source's Introduction/Background is allowed (0 pts, comment-only scope note).
 5. Turnitin / Word-Similarity & Originality (Contextual 10-Word Floor, Context Over Raw %) & Scientific Direct Quotes:
    - Exclusions first: Set aside bibliographies, permitted Scripture quotes/references (in Faith & Science), standard technical/statistical terms, and generic biology definitions or boilerplate before judging copying.
-   - <${std.originality.floorWords} consecutive non-technical words: 0 pts (incidental overlap or coaching note).
-   - ${std.originality.patchwritingMinWords}–${std.originality.patchwritingMaxWords} consecutive non-technical words (patchwriting): -${std.originality.patchwritingDeduction} (light deduction).
+   - <${std.originality.floorWords} consecutive non-technical words: 0 pts (incidental overlap or coaching note), unless the passage mirrors the source sentence's structure (${Math.round((std.originality.structuralMirroringShare ?? 0.75) * 100)}%+ of its words matched): -${std.originality.structuralMirroringDeduction ?? 0.5}.
+   - Basic definitions of 10+ words: -0.5 only if the wording matches a cited article or uncited web/student phrasing; generic phrasing from a cited web source is 0 pts with a paraphrase tip.
+   - 2+ consecutive copied sentences: also an academic-integrity flag.
+   - Student-facing wording: never state the word thresholds; tell students to "paraphrase completely in your own words and sentence structure, with no quotes outside Scripture."
+   - ${std.originality.patchwritingMinWords}–${std.originality.patchwritingMaxWords} consecutive non-technical words (insufficient paraphrasing / patchwriting, incl. borrowed metaphors): -${std.originality.patchwritingDeduction} per distinct instance.
    - ${std.originality.verbatimMinWords}+ consecutive non-technical words (verbatim sentence/passage copying): 0/2 on Scientific Voice & Originality (or -1.5 to -2.0 in Body sections, depending on severity/attribution).
    - Context over raw %: A higher raw Turnitin similarity index caused by reference lists, DOIs, or Scripture does NOT automatically trigger a penalty; conversely, a low overall percentage can still trigger a deduction if there is a clear, unquoted verbatim sentence or patchwriting span.
    - Scientific direct quotes (Biblical quotes in Faith & Science are EXEMPT): -${std.scientificVoice.directQuoteSingleSource} for 1 quoted source, -${std.scientificVoice.directQuoteMultiSourceCap.toFixed(1)} flat for 2+ distinct quoted sources, -${std.scientificVoice.directQuoteBlockDeduction.toFixed(1)} for extended/disruptive block quotes.

@@ -29,8 +29,12 @@ export const LOCKED_GRADING_STANDARD = Object.freeze({
     verbatimMinWords: 15,
     verbatimDeduction: 2.0,
     verbatimBodyRange: Object.freeze([1.5, 2.0]),
-    // Turnitin matches of 10–14 words are flagged for paraphrase review (0 pts) rather than deducted
-    turnitinPatchwritingFlagOnly: true,
+    // Turnitin matches: 10–14 consecutive copied words are patchwriting (-0.5 each, like a source-abstract match)
+    turnitinPatchwritingFlagOnly: false,
+    // Under 10 consecutive words is no penalty, unless the passage mirrors the source's structure: 75%+ of its
+    // words matched (-0.5)
+    structuralMirroringShare: 0.75,
+    structuralMirroringDeduction: 0.5,
     sectionVoiceCaps: Object.freeze({
       abstract: 2,
       introduction: 2,

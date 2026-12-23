@@ -459,6 +459,9 @@ export function runLayer1Analysis(paper, config, manualSplitIndex = null) {
   };
 }
 
+const DEFINITION_RE =
+  /\b(?:is|are)\s+(?:defined\s+as|caused\s+by|characteri[sz]ed\s+by|known\s+as|referred\s+to\s+as|an?\s+(?:type|form|group|class|kind|family)\s+of)\b|\brefers?\s+to\b|,\s+a\s+process\s+(?:where|in\s+which|by\s+which|that|of)\b/i;
+
 const TURNITIN_BRIDGE_WORDS = new Set([
   'a', 'an', 'the', 'of', 'in', 'on', 'at', 'to', 'for', 'by', 'with', 'from', 'and', 'or', 'as', 'is', 'are', 'was',
   'were', 'be', 'it', 'its', 'this', 'that', 'than',
@@ -502,7 +505,27 @@ const GENERIC_BOILERPLATE_PHRASES = [
   /\bpolycystic ovar(?:ian|y) syndrome\b/gi,
   /\bdouble[-\s]blind\s+placebo[-\s]controlled\b/gi,
   /\bin\s+(?:vitro|vivo)\b/gi,
+  // Study-design boilerplate (statistical / methods phrasing)
+  /\b(?:exercise|control|placebo|treatment|intervention|experimental|comparison|sham)\s+groups?\b/gi,
+  /\b(?:randomly\s+)?(?:assigned|allocated|divided|randomi[sz]ed)\s+(?:in)?to\b/gi,
+  /\b(?:participants|subjects|patients|women|mothers)\s+in\s+the\b/gi,
+  // Official names of instruments and reports ("Beck Depression Inventory")
+  /\b(?:[A-Z][a-z]+\s+){1,5}(?:Scale|Questionnaire|Inventory|Index|Survey|Enquiry|Inquiry|Database|Registry)\b/g,
 ];
+
+// Official nomenclature written with its acronym: "Soil organic carbon (SOC)" — the words the
+// acronym stands for, and the acronym
+function markAcronymTerms(text, mask) {
+  const re = /\(([A-Z][A-Za-z0-9-]{1,8})\)/g;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const letters = m[1].replace(/[^A-Z]/g, '').length || m[1].length;
+    const before = text.slice(0, m.index);
+    const words = [...before.matchAll(/[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*/g)].slice(-letters);
+    if (words.length === 0) continue;
+    for (let i = words[0].index; i < m.index + m[0].length; i += 1) mask[i] = 1;
+  }
+}
 
 function isTechnicalOrStatWord(normWord) {
   if (!normWord) return true;
@@ -534,6 +557,7 @@ function tokenizeForOverlap(text, excludeSpans = []) {
       for (let i = bm.index; i < bm.index + bm[0].length; i += 1) boilerplateMask[i] = 1;
     }
   }
+  markAcronymTerms(masked, boilerplateMask);
 
   const tokens = [];
   const wordRe = /[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*/g;
@@ -692,7 +716,8 @@ export function scanAbstractWordSpans(
  * - Excluded: the bibliography, the header/title, Scripture (quotes or verse references in Faith & Science),
  *   and anything already graded as a direct quotation.
  * - Counts highlighted words that are not technical/statistical terms or citations.
- *   15+ = copied sentence (verbatim deduction); 10–14 = patchwriting (flagged for paraphrase review, or the
+ *   15+ = copied sentence (verbatim deduction); 10–14 = patchwriting (-0.5); under 10 = no penalty unless 75%+ of
+ *   the passage matches (structural mirroring, -0.5). (Previously 10–14 was flagged for paraphrase review, or the
  *   patchwriting deduction when the standard says so); under 10 = incidental (no flag).
  */
 export function scanTurnitinMatches(
@@ -784,7 +809,26 @@ export function scanTurnitinMatches(
         if (counted.has(k)) run += 1;
         longestRun = Math.max(longestRun, run);
       }
-      const severity = longestRun >= o.verbatimMinWords ? 'verbatim' : 'patchwriting';
+      // 15+ consecutive: verbatim. 10–14: patchwriting. Under 10: no penalty unless 75%+ of the passage's words
+      // match the source (structural mirroring)
+      const matchedShare = words.length > 0 ? [...hits.slice(0, words.length)].filter((h) => h === '1').length / words.length : 0;
+      const mirrorShare = o.structuralMirroringShare ?? 0.75;
+      const severity =
+        longestRun >= o.verbatimMinWords
+          ? 'verbatim'
+          : longestRun >= o.patchwritingMinWords
+            ? 'patchwriting'
+            : matchedShare >= mirrorShare
+              ? 'mirroring'
+              : 'short_overlap';
+      // A basic definition ("X is caused by…", "…, a process where…") under the verbatim length is checked against
+      // the source before it is charged: a note, not a deduction
+      const sentenceStart = Math.max(para.text.lastIndexOf('. ', startOffset), para.text.lastIndexOf('? ', startOffset)) + 1;
+      const sentenceEndAt = para.text.slice(endOffset).search(/[.!?](?=\s|$)/);
+      const sentence = para.text.slice(sentenceStart, sentenceEndAt < 0 ? para.text.length : endOffset + sentenceEndAt + 1);
+      const isDefinition = severity !== 'verbatim' && DEFINITION_RE.test(sentence);
+      // Two or more whole sentences copied in a row is also an academic-integrity flag
+      const copiedSentences = severity === 'verbatim' ? (passage.match(/[.!?](?=\s|$)/g) || []).length : 0;
       findings.push({
         source: 'turnitin',
         matchNumber: match.number,
@@ -797,14 +841,25 @@ export function scanTurnitinMatches(
         startOffset,
         endOffset,
         passage: passage.trim(),
-        severity,
-        deduction:
-          severity === 'verbatim'
+        matchedShare,
+        integrityFlag: copiedSentences >= 2,
+        isDefinition,
+        severity: isDefinition ? 'definition' : severity,
+        deduction: isDefinition
+          ? 0
+          : severity === 'verbatim'
             ? o.verbatimDeduction
-            : o.turnitinPatchwritingFlagOnly === false
-              ? o.patchwritingDeduction
-              : 0,
-        flagOnly: severity === 'patchwriting' && o.turnitinPatchwritingFlagOnly !== false,
+            : severity === 'patchwriting'
+              ? o.turnitinPatchwritingFlagOnly === false
+                ? o.patchwritingDeduction
+                : 0
+              : severity === 'mirroring'
+                ? (o.structuralMirroringDeduction ?? 0.5)
+                : 0,
+        flagOnly:
+          isDefinition ||
+          severity === 'short_overlap' ||
+          (severity === 'patchwriting' && o.turnitinPatchwritingFlagOnly !== false),
       });
     }
   }

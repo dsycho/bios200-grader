@@ -108,7 +108,7 @@ test('Turnitin matches: one changed word stays inside a match; a long gap ends i
   assert.equal(m.matchedWords, 4);
 });
 
-test('Grading Turnitin matches: 15+ copied words cost the section’s Voice & Originality; 10–14 words are flagged only', () => {
+test('Grading Turnitin matches (locked standard): 15+ copied words zero the Voice row; 10–14 words cost -0.5', () => {
   const intro = `Fungal threads matter because ${COPIED} (Adams et al., 2023). Our review asks how drought changes these networks.`;
   const body =
     'Network size grew with rainfall in three field sites, and the trees linked by the largest networks kept more of their leaves through the summer (Baker and Ng, 2024).';
@@ -125,11 +125,14 @@ test('Grading Turnitin matches: 15+ copied words cost the section’s Voice & Or
   const sec = (id) => baseline.rubricScores.find((s) => s.sectionId === id);
   const introVoice = sec('introduction').subCriteria.find((c) => c.id === 'intro_voice');
   assert.equal(introVoice.earnedPoints, 0, 'Scientific Voice & Originality 0/2');
-  assert.match(introVoice.reasons[0].explanation, /Turnitin match #4/);
+  assert.match(introVoice.reasons[0].explanation, /verbatim copying \(Turnitin match #4/);
+  assert.match(introVoice.reasons[0].explanation, /Paraphrase completely in your own words and sentence structure/);
+  assert.doesNotMatch(introVoice.reasons[0].explanation, /\b1[0-5] words|10–14/, 'thresholds stay internal');
   assert.ok(!sec('introduction').strengths.some((g) => /Own words/.test(g)), 'No "own words" praise next to copying');
-  assert.equal(sec('body').subCriteria.find((c) => c.id === 'body_voice').deducted, 0, 'The 13-word match costs nothing');
-  assert.ok(sec('body').coachingTips.some((t) => /Turnitin match #9/.test(t) && /paraphrase review/.test(t)));
-  assert.ok(baseline.academicIntegrityFindings.some((f) => /Paraphrase Review Flag/.test(f.type)));
+  const bodyVoice = sec('body').subCriteria.find((c) => c.id === 'body_voice');
+  assert.equal(bodyVoice.deducted, 0.5, 'The 13-word match is insufficient paraphrasing (-0.5)');
+  assert.match(bodyVoice.reasons[0].explanation, /insufficient paraphrasing \(Turnitin match #9/);
+  assert.ok(baseline.academicIntegrityFindings.some((f) => /Insufficient Paraphrasing/.test(f.type)));
 });
 
 test('Sub-criteria: each deduction lands under its rubric row, and a row never loses more than its points', () => {
@@ -222,7 +225,7 @@ test('Report export: the section table lists each sub-criterion with its points'
     { studentName: 'Sam Park', paperTitle: 'Soil Fungi', fileName: paper.fileName, layer1: l1, layer2: l2, grading: baseline, writingConsistency: wc, verifications: {} },
     DEFAULT_CONFIG,
   );
-  assert.match(md, /\*\*Scientific Voice & Originality \(`0\.0\/2`, `-2\.0`\):\*\* originality \/ copying — \d+ words copied without quotation marks \(Turnitin match #4/);
+  assert.match(md, /\*\*Scientific Voice & Originality \(`0\.0\/2`, `-2\.0`\):\*\* originality \/ copying — verbatim copying \(Turnitin match #4/);
   assert.match(md, /All other Introduction criteria met \(`5\/5`, `5\/5`, `5\/5`, `3\/3`\)\./);
   assert.match(md, /\| \*\*TOTAL\*\* \| \*\*140\*\* \|/);
   assert.match(md, /\*\*Missing required section \(`-20\.0`\):\*\* Required "4\. Discussion \/ Conclusion" section was not detected in the manuscript — Paragraph 1 `0\.0\/5`/);
@@ -472,7 +475,7 @@ test('Read from page pictures: names one vowel apart are a note (an accent misre
   assert.equal(charged(pictured), false, 'a page-picture paper gets a note');
 });
 
-test('Turnitin: -2 needs one unbroken copied run; short gaps ("at 3") bridge, changed words break it', () => {
+test('Turnitin: -2 needs one unbroken copied run; short gaps ("at 3") bridge; changed words leave mirroring (-0.5) or nothing', () => {
   const copied =
     'plants in the watered plots kept a higher share of green leaves and lower branch loss at 3 months after the dry season ended in every plot';
   const words = copied.split(' ');
@@ -485,7 +488,10 @@ test('Turnitin: -2 needs one unbroken copied run; short gaps ("at 3") bridge, ch
     return baseline.rubricScores.find((s) => s.sectionId === 'introduction').subCriteria.find((c) => c.id === 'intro_voice').earnedPoints;
   };
   assert.equal(run(gapAt([words.indexOf('at'), words.indexOf('3')])), 0, '"at 3" unhighlighted still counts as one copied run (-2)');
-  assert.equal(run(gapAt([words.indexOf('kept'), words.indexOf('share'), words.indexOf('branch')])), 2, 'changed words in between: paraphrase note only');
+  // Changed words split it into runs under 10, but 26 of 29 words still match the source: structural mirroring
+  assert.equal(run(gapAt([words.indexOf('kept'), words.indexOf('share'), words.indexOf('branch')])), 1.5, 'mirrors the source: -0.5');
+  const loose = words.map((_, i) => (i % 3 === 2 ? '0' : '1')).join('');
+  assert.equal(run(loose), 2, 'short runs with a third of the words changed: no penalty');
 });
 
 test('Content checks: review question, concrete future study, and primary studies described with details', async () => {
@@ -569,4 +575,28 @@ test('Persuasive tone: 3+ sentences telling the reader what to do in one section
   assert.deepEqual(checkAdvocacyTone(gradePaper(paperWith(intro, calm)).l1), [], 'only 1 non-research directive');
   const overlap = preachy.replace('It is vital that towns protect old trees.', 'It is undeniably vital that towns protect old trees.');
   assert.deepEqual(checkAdvocacyTone(gradePaper(paperWith(intro, overlap)).l1), [], 'a sentence charged for certainty is not counted twice');
+});
+
+test('Locked originality exclusions: definitions are a verify note; official names and study-design phrasing are not copied words', () => {
+  const run = (sentence, highlighted) => {
+    const intro = `Fungi move water between trees (Adams et al., 2023). ${sentence} How does drought change fungal networks?`;
+    const words = highlighted.split(' ');
+    const { baseline } = gradePaper(paperWith(intro), {
+      turnitinMatches: [{ number: 5, matchedWords: words.length, pieces: [{ text: highlighted, matchedWords: words.length, spanWords: words.length, hits: '1'.repeat(words.length) }] }],
+    });
+    const intr = baseline.rubricScores.find((s) => s.sectionId === 'introduction');
+    return { voice: intr.subCriteria.find((c) => c.id === 'intro_voice').earnedPoints, tips: intr.coachingTips, findings: baseline.academicIntegrityFindings };
+  };
+
+  const def = 'Root rot is caused by a soil water mold that attacks the young roots of many trees.';
+  const d = run(def, 'is caused by a soil water mold that attacks the young roots of many');
+  assert.equal(d.voice, 2, 'a 13-word definition is not charged before the source is checked');
+  assert.ok(d.tips.some((t) => /a definition close to Turnitin match #5/.test(t) && /verify the source/.test(t)));
+  assert.ok(d.findings.some((f) => /Basic Definition/.test(f.type)));
+
+  const named = 'Stress was scored with the Forest Drought Stress Survey in the watered plots and the control group of plots.';
+  assert.equal(run(named, 'scored with the Forest Drought Stress Survey in the watered plots and the control group').voice, 2, 'names and design phrases do not count');
+
+  const plain = 'Older trees passed more water to younger trees during the hottest weeks of the long dry summer.';
+  assert.equal(run(plain, 'passed more water to younger trees during the hottest weeks of the long').voice, 1.5, '12 ordinary copied words: -0.5');
 });
