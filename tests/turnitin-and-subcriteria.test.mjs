@@ -5,7 +5,14 @@ import assert from 'node:assert/strict';
 
 import { DEFAULT_CONFIG } from '../src/data/rubric.js';
 import { isTitleCaseHeading, repairOcrCitationNames } from '../src/utils/documentParser.js';
-import { cleanPageImage, fixOcrText, turnitinOverlay, markTurnitinWords, collectTurnitinMatches } from '../src/utils/pageOcr.js';
+import {
+  cleanPageImage,
+  fixOcrText,
+  turnitinOverlay,
+  markTurnitinWords,
+  collectTurnitinMatches,
+  upscaleRgba,
+} from '../src/utils/pageOcr.js';
 import { runLayer1Analysis } from '../src/utils/complianceAndForensics.js';
 import { runLayer2Analysis } from '../src/utils/pechenikLinter.js';
 import { runWritingConsistencyAnalysis } from '../src/utils/writingConsistency.js';
@@ -253,4 +260,19 @@ test('Headings and misread surnames in OCR text', () => {
   ];
   assert.equal(repairOcrCitationNames(paras), 1);
   assert.equal(paras[0].text, 'Water moved between trees (Moore et al., 2023) in every plot.');
+});
+
+test('OCR: page pictures are enlarged in JavaScript, the same way in every browser', () => {
+  // A 4×2 picture: black left half, white right half
+  const w = 4;
+  const h = 2;
+  const src = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y += 1) for (let x = 0; x < w; x += 1) src.set(x < 2 ? [0, 0, 0, 255] : [255, 255, 255, 255], (y * w + x) * 4);
+  const out = upscaleRgba(src, w, h, 8, 4);
+  assert.equal(out.length, 8 * 4 * 4);
+  const px = (x, y) => Array.from(out.slice((y * 8 + x) * 4, (y * 8 + x) * 4 + 4));
+  assert.deepEqual(px(0, 0), [0, 0, 0, 255], 'solid black stays black');
+  assert.deepEqual(px(7, 3), [255, 255, 255, 255], 'solid white stays white');
+  assert.ok(px(3, 1)[0] > 0 && px(4, 1)[0] < 255, 'the edge is smoothed');
+  assert.deepEqual(upscaleRgba(src, w, h, 8, 4), out, 'the same pixels every time');
 });
