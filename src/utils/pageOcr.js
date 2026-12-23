@@ -565,58 +565,150 @@ function getPdfObject(page, objId) {
   });
 }
 
-/** Draws a pdf.js picture object onto a canvas of the given size, or returns false if it can't. */
-function drawPdfImage(ctx, img, width, height) {
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
-  if (img.bitmap) {
-    ctx.drawImage(img.bitmap, 0, 0, width, height);
-    return true;
+/**
+ * A pdf.js picture object as RGBA pixels at its own size: { data, width, height }, or null.
+ * Raw pixel data (the PDF opened with isOffscreenCanvasSupported: false) is used as is, so every browser gets the
+ * same pixels; a browser-made bitmap is copied 1:1 only when that is all there is.
+ */
+function pdfImageRgba(img) {
+  if (!img?.width || !img?.height) return null;
+  const { width, height } = img;
+  const n = width * height;
+  if (img.data) {
+    const rgba = new Uint8ClampedArray(n * 4);
+    if (img.kind === 3) rgba.set(img.data.subarray(0, rgba.length));
+    else if (img.kind === 2) {
+      for (let i = 0, j = 0; i < n; i += 1, j += 3) {
+        rgba[i * 4] = img.data[j];
+        rgba[i * 4 + 1] = img.data[j + 1];
+        rgba[i * 4 + 2] = img.data[j + 2];
+        rgba[i * 4 + 3] = 255;
+      }
+    } else if (img.kind === 1) {
+      // 1 bit per pixel, rows padded to whole bytes, 1 = white
+      const rowBytes = (width + 7) >> 3;
+      for (let y = 0; y < height; y += 1) {
+        for (let x = 0; x < width; x += 1) {
+          const v = (img.data[y * rowBytes + (x >> 3)] >> (7 - (x & 7))) & 1 ? 255 : 0;
+          const i = (y * width + x) * 4;
+          rgba[i] = v;
+          rgba[i + 1] = v;
+          rgba[i + 2] = v;
+          rgba[i + 3] = 255;
+        }
+      }
+    } else return null;
+    return { data: rgba, width, height };
   }
-  if (!img.data || !img.width || !img.height) return false;
-  const rgba = new Uint8ClampedArray(img.width * img.height * 4);
-  if (img.kind === 3) rgba.set(img.data.subarray(0, rgba.length));
-  else if (img.kind === 2) {
-    for (let i = 0, j = 0; i < rgba.length; i += 4, j += 3) {
-      rgba[i] = img.data[j];
-      rgba[i + 1] = img.data[j + 1];
-      rgba[i + 2] = img.data[j + 2];
-      rgba[i + 3] = 255;
-    }
-  } else return false;
-  const tmp = document.createElement('canvas');
-  tmp.width = img.width;
-  tmp.height = img.height;
-  tmp.getContext('2d').putImageData(new ImageData(rgba, img.width, img.height), 0, 0);
-  ctx.drawImage(tmp, 0, 0, width, height);
-  return true;
+  if (img.bitmap && typeof document !== 'undefined') {
+    const c = document.createElement('canvas');
+    c.width = width;
+    c.height = height;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(img.bitmap, 0, 0);
+    return { data: ctx.getImageData(0, 0, width, height).data, width, height };
+  }
+  return null;
 }
 
 /**
- * The page as a picture to read, at roughly 260–300 dpi: { canvas, toPage, dpi }.
- * Uses the page's own picture (without anything drawn over it); otherwise renders the whole page.
+ * Enlarges RGBA pixels to outW × outH with bicubic (Catmull-Rom) interpolation, in plain JavaScript.
+ * The browser's own canvas scaling differs between Chrome, Safari and Firefox, and OCR reads the result: doing it
+ * here gives every browser the same picture, and so the same text and the same grade.
+ */
+export function upscaleRgba(src, w, h, outW, outH) {
+  const weights = (outN, inN) => {
+    const idx = new Int32Array(outN * 4);
+    const wt = new Float32Array(outN * 4);
+    const ratio = inN / outN;
+    for (let o = 0; o < outN; o += 1) {
+      const x = (o + 0.5) * ratio - 0.5;
+      const x0 = Math.floor(x);
+      const t = x - x0;
+      const t2 = t * t;
+      const t3 = t2 * t;
+      const k = [
+        -0.5 * t3 + t2 - 0.5 * t,
+        1.5 * t3 - 2.5 * t2 + 1,
+        -1.5 * t3 + 2 * t2 + 0.5 * t,
+        0.5 * t3 - 0.5 * t2,
+      ];
+      for (let j = 0; j < 4; j += 1) {
+        idx[o * 4 + j] = Math.min(inN - 1, Math.max(0, x0 - 1 + j));
+        wt[o * 4 + j] = k[j];
+      }
+    }
+    return { idx, wt };
+  };
+  const cols = weights(outW, w);
+  const rows = weights(outH, h);
+  // Horizontal pass (RGB only; alpha is opaque)
+  const mid = new Float32Array(outW * h * 3);
+  for (let y = 0; y < h; y += 1) {
+    const rowIn = y * w;
+    for (let x = 0; x < outW; x += 1) {
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      for (let j = 0; j < 4; j += 1) {
+        const k = cols.wt[x * 4 + j];
+        const i = (rowIn + cols.idx[x * 4 + j]) * 4;
+        r += src[i] * k;
+        g += src[i + 1] * k;
+        b += src[i + 2] * k;
+      }
+      const m = (y * outW + x) * 3;
+      mid[m] = r;
+      mid[m + 1] = g;
+      mid[m + 2] = b;
+    }
+  }
+  const out = new Uint8ClampedArray(outW * outH * 4);
+  for (let y = 0; y < outH; y += 1) {
+    for (let x = 0; x < outW; x += 1) {
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      for (let j = 0; j < 4; j += 1) {
+        const k = rows.wt[y * 4 + j];
+        const m = (rows.idx[y * 4 + j] * outW + x) * 3;
+        r += mid[m] * k;
+        g += mid[m + 1] * k;
+        b += mid[m + 2] * k;
+      }
+      const o = (y * outW + x) * 4;
+      out[o] = Math.round(r);
+      out[o + 1] = Math.round(g);
+      out[o + 2] = Math.round(b);
+      out[o + 3] = 255;
+    }
+  }
+  return out;
+}
+
+/**
+ * The page as a picture to read, at roughly 260–300 dpi: { width, height, pixels, toPage, dpi }.
+ * Uses the page's own picture (without anything drawn over it), enlarged here rather than by the browser;
+ * otherwise renders the whole page.
  */
 async function pagePicture(page, opList, OPS) {
   const [vx0, vy0, vx1, vy1] = page.view;
   const pageArea = Math.abs((vx1 - vx0) * (vy1 - vy0));
   const found = findPageImage(opList, OPS);
   if (found && found.area >= pageArea * 0.5) {
-    const img = await getPdfObject(page, found.objId);
-    if (img && img.width && img.height) {
+    const img = pdfImageRgba(await getPdfObject(page, found.objId));
+    if (img) {
       const widthPt = Math.abs(found.bottomRight[0] - found.topLeft[0]);
       const nativeDpi = img.width / (widthPt / 72);
       const scale = Math.min(3, Math.max(1, Math.round(280 / nativeDpi)), 3400 / img.width);
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.round(img.width * scale);
-      canvas.height = Math.round(img.height * scale);
-      const ctx = canvas.getContext('2d', { willReadFrequently: true });
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      if (drawPdfImage(ctx, img, canvas.width, canvas.height)) {
-        const { topLeft: tl, bottomRight: br } = found;
-        const toPage = (x, y) => [tl[0] + (x / canvas.width) * (br[0] - tl[0]), tl[1] + (y / canvas.height) * (br[1] - tl[1])];
-        return { canvas, ctx, toPage, dpi: nativeDpi * scale };
-      }
+      const width = Math.round(img.width * scale);
+      const height = Math.round(img.height * scale);
+      const pixels = width === img.width && height === img.height ? img.data : upscaleRgba(img.data, img.width, img.height, width, height);
+      const { topLeft: tl, bottomRight: br } = found;
+      const toPage = (x, y) => [tl[0] + (x / width) * (br[0] - tl[0]), tl[1] + (y / height) * (br[1] - tl[1])];
+      return { width, height, pixels, toPage, dpi: nativeDpi * scale };
     }
   }
   // Fallback: render the page as shown
@@ -628,7 +720,7 @@ async function pagePicture(page, opList, OPS) {
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   await page.render({ canvasContext: ctx, viewport }).promise;
   const toPage = (x, y) => viewport.convertToPdfPoint(x, y);
-  return { canvas, ctx, toPage, dpi };
+  return { width: canvas.width, height: canvas.height, pixels: ctx.getImageData(0, 0, canvas.width, canvas.height).data, toPage, dpi };
 }
 
 /**
@@ -649,14 +741,13 @@ export async function readPicturePages(pdf, pageIndexes, OPS, { opLists = {}, on
       const index = queue.shift();
       const page = await pdf.getPage(index + 1);
       const opList = opLists[index] || (await page.getOperatorList());
-      const { canvas, ctx, toPage, dpi } = await pagePicture(page, opList, OPS);
-      const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
-      const { ink, highlighted } = cleanPageImage(pixels.data, canvas.width, canvas.height, { dpi });
+      const { width, height, pixels, toPage, dpi } = await pagePicture(page, opList, OPS);
+      const { ink, highlighted } = cleanPageImage(pixels, width, height, { dpi });
 
       const cleanCanvas = document.createElement('canvas');
-      cleanCanvas.width = canvas.width;
-      cleanCanvas.height = canvas.height;
-      const out = new ImageData(canvas.width, canvas.height);
+      cleanCanvas.width = width;
+      cleanCanvas.height = height;
+      const out = new ImageData(width, height);
       for (let i = 0; i < ink.length; i += 1) {
         const v = ink[i] ? 0 : 255;
         out.data[i * 4] = v;
@@ -669,7 +760,7 @@ export async function readPicturePages(pdf, pageIndexes, OPS, { opLists = {}, on
       const { data } = await scheduler.addJob('recognize', cleanCanvas, {}, { blocks: true, text: false });
       const lines = tesseractLines(data).map((l) => ({
         ...l,
-        color: boxHighlightColor(pixels.data, canvas.width, highlighted, l.bbox),
+        color: boxHighlightColor(pixels, width, highlighted, l.bbox),
       }));
       const pageResult = ocrLinesToPdfPage(lines, toPage);
       // Turnitin's match highlights are drawn over the picture: note which words they cover

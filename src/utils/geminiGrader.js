@@ -358,11 +358,12 @@ export function computeDeterministicBaseline(
     faith_science: [],
     bibliography: [],
   };
-  const addSectionReason = (sectionId, category, points, explanation) => {
+  // criterionId (optional): the rubric row this deduction belongs to, when the category alone doesn't say
+  const addSectionReason = (sectionId, category, points, explanation, criterionId = null) => {
     const pts = roundHalf(Math.max(0, points));
     const target = sectionReasonMap[sectionId] ? sectionId : 'body';
     if (pts <= 0 || !explanation) return;
-    sectionReasonMap[target].push({ category, points: pts, explanation });
+    sectionReasonMap[target].push({ category, points: pts, explanation, ...(criterionId ? { criterionId } : {}) });
   };
 
   const sectionCoachingTips = {
@@ -480,6 +481,28 @@ export function computeDeterministicBaseline(
   let unverifiableCount = 0;
   let nonPeerCount = 0;
 
+  // Duplicate-DOI pairs: the entry whose own authors don't match the DOI's article is the copy. It is charged once,
+  // as the duplicate (6a), never again as a mismatched source; the entry that verifies is the real source and counts.
+  const duplicatePartner = new Map();
+  for (const r of refs) {
+    if (r.isDuplicateDoi && r.duplicateOfRefId) {
+      duplicatePartner.set(r.id, r.duplicateOfRefId);
+      duplicatePartner.set(r.duplicateOfRefId, r.id);
+    }
+  }
+  const isBadStatus = (v) => v?.status === VERIFICATION_STATUS.MISMATCH || v?.status === VERIFICATION_STATUS.FABRICATED;
+  const isGoodStatus = (v) => v?.status === VERIFICATION_STATUS.VERIFIED || v?.status === VERIFICATION_STATUS.OUT_OF_DATE;
+  const isDuplicateCopy = (r) => {
+    const partnerId = duplicatePartner.get(r.id);
+    if (!partnerId) return false;
+    const mine = verifications?.[r.id];
+    const theirs = verifications?.[partnerId];
+    if (isBadStatus(mine) && isGoodStatus(theirs)) return true;
+    if (isGoodStatus(mine) && isBadStatus(theirs)) return false;
+    return Boolean(r.isDuplicateDoi);
+  };
+  const mismatchChargedAsDuplicate = (r) => duplicatePartner.has(r.id) && isBadStatus(verifications?.[r.id]);
+
   for (const ref of refs) {
     const v = verifications?.[ref.id];
     const effYear = v?.verifiedRecord?.year || ref.year;
@@ -492,6 +515,8 @@ export function computeDeterministicBaseline(
         } else {
           outOfDateCount += 1;
         }
+      } else if (mismatchChargedAsDuplicate(ref)) {
+        // already the duplicate-DOI deduction
       } else if (v.status === VERIFICATION_STATUS.MISMATCH) mismatchCount += 1;
       else if (v.status === VERIFICATION_STATUS.FABRICATED) fabricatedCount += 1;
       else if (v.status === VERIFICATION_STATUS.UNVERIFIABLE) unverifiableCount += 1;
@@ -504,7 +529,7 @@ export function computeDeterministicBaseline(
 
   // Anti-double-penalty: a year-mismatch pair or author-typo pair is STILL cited and NEVER dropped from 10-source minimum!
   const isRefEligibleAndCited = (r) => {
-    if (r.isNonPeerReviewedUrl || r.isDuplicateDoi) return false;
+    if (r.isNonPeerReviewedUrl || isDuplicateCopy(r)) return false;
     const citedCount = layer2.crossCheck.refUsageCounts[r.id] || 0;
     const citedViaPair =
       (std.pechenik.antiDoubleCountingYearMismatch && yearMismatchRefIds.has(r.id)) ||
@@ -542,7 +567,7 @@ export function computeDeterministicBaseline(
   }).length;
 
   const withinTenYearsCount = refs.filter((r) => {
-    if (r.isDuplicateDoi) return false;
+    if (isDuplicateCopy(r)) return false;
     const v = verifications?.[r.id];
     const yr = v?.verifiedRecord?.year || r.year;
     return yr ? yr >= cutoffYear : false;
@@ -618,6 +643,40 @@ export function computeDeterministicBaseline(
       (f) => !turnitinFindings.some((t) => t.paragraphIndex === f.paragraphIndex && f.startOffset < t.endOffset && f.endOffset > t.startOffset),
     ),
   ];
+  // After Verify All: a sentence whose wording matches one source's abstract but whose citation names a different
+  // source credits that result to the wrong study (e.g. one trial's numbers cited to an older review)
+  const misattributions = findMisattributedResults(
+    layer1.split.manuscriptParagraphs || [],
+    layer1.sectionCheck.paragraphSections || {},
+    sourceAbstractFindings,
+    layer2.citations || [],
+    layer2.crossCheck?.matchedPairs || [],
+    refs,
+  );
+  for (const m of misattributions) {
+    addError('scientific_accuracy', {
+      location: `${m.section} (Paragraph ${m.paragraphIndex + 1})`,
+      original: `"${m.sentence.slice(0, 160)}${m.sentence.length > 160 ? '…' : ''}"`,
+      explanation: `Result credited to ${m.citedLabel}, but this wording comes from the abstract of ${m.sourceLabel} (${m.words} matching words).`,
+      correction: `Cite ${m.sourceLabel} for this result, in your own words.`,
+      deduction: 1,
+    });
+    addSectionReason(
+      m.sectionId,
+      'Misattributed result',
+      1,
+      `Paragraph ${m.paragraphIndex + 1}: the result is credited to ${m.citedLabel}, but its wording comes from the abstract of ${m.sourceLabel}.`,
+      m.criterionId,
+    );
+  }
+  if (misattributions.length > 0) {
+    addSummaryDeduction(
+      'scientific_accuracy',
+      misattributions.length,
+      `${misattributions.length} result(s) credited to the wrong source (wording matches another cited source's abstract).`,
+    );
+  }
+
   if (abstractOverlapFindings.length > 0) {
     const sectionVoiceBudget = std.originality.sectionVoiceCaps;
     const sectionUsed = {};
@@ -906,14 +965,25 @@ export function computeDeterministicBaseline(
 
   // --- Category 4: Pechenik Bibliography Formatting Errors (6b, cap -6) ---
   // Exclude Bib 6c mechanics (hanging_indent, alphabetization, article_type_distinction), duplicate_doi, and waived tips
-  const formatOnlyRefErrors = layer2.referenceListErrors.filter(
-    (e) =>
-      e.rule !== 'duplicate_doi' &&
-      e.rule !== 'article_type_distinction' &&
-      e.rule !== 'hanging_indent' &&
-      e.rule !== 'alphabetization' &&
-      !e.waived,
-  );
+  const formatOnlyRefErrors = [
+    ...layer2.referenceListErrors.filter(
+      (e) =>
+        e.rule !== 'duplicate_doi' &&
+        e.rule !== 'article_type_distinction' &&
+        e.rule !== 'hanging_indent' &&
+        e.rule !== 'alphabetization' &&
+        !e.waived,
+    ),
+    // After Verify All: coauthors who aren't authors of the article the DOI points to (the lead author matched)
+    ...refs
+      .filter((r) => verifications?.[r.id]?.coauthorDiscrepancy)
+      .map((r) => ({
+        rule: 'coauthor_mismatch',
+        refId: r.id,
+        refLabel: `${r.firstAuthorLast || 'Entry'} (${r.year || 'n.d.'})`,
+        message: verifications[r.id].coauthorDiscrepancy,
+      })),
+  ];
   if (formatOnlyRefErrors.length > 0) {
     const bibCharges = chargeRepeatsOnce(formatOnlyRefErrors, (err) => bibErrorKind(err.message));
     formatOnlyRefErrors.forEach((err, i) => {
@@ -1118,7 +1188,15 @@ export function computeDeterministicBaseline(
       }
       continue;
     }
-    if (v.status === VERIFICATION_STATUS.FABRICATED) {
+    if (mismatchChargedAsDuplicate(ref)) {
+      addError('fabricated_mismatched_refs', {
+        location: `Bibliography — ${refTag}`,
+        original: ref.raw.slice(0, 140),
+        explanation: `This entry's DOI belongs to another listed article, so it is charged once as the duplicate entry (6a): ${v.discrepancies?.join(' ') || v.summary}`,
+        correction: 'Replace this entry with the source you actually used, with its own DOI.',
+        deduction: 0,
+      });
+    } else if (v.status === VERIFICATION_STATUS.FABRICATED) {
       addError('fabricated_mismatched_refs', {
         location: `Bibliography — ${refTag}`,
         original: ref.raw.slice(0, 140),
@@ -2121,4 +2199,62 @@ export async function runGeminiGrading(
   const cleanedJson = rawText.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
   const parsed = JSON.parse(cleanedJson);
   return normalizeGeminiResponse(parsed, baseline);
+}
+
+/**
+ * Sentences whose wording matches one cited source's abstract (10+ non-technical words) while the sentence's own
+ * citation names only other sources: the result is credited to the wrong study. Needs verified abstracts.
+ * Returns [{ paragraphIndex, section, sectionId, criterionId, sentence, sourceLabel, citedLabel, words }].
+ */
+export function findMisattributedResults(paragraphs, paragraphSections, abstractFindings, citations, matchedPairs, refs) {
+  const refById = new Map(refs.map((r) => [r.id, r]));
+  const refOfCitation = new Map(matchedPairs.map((p) => [p.citationId, p.refId]));
+  const label = (r) => `${r.firstAuthorLast}${(r.authorCount || 1) > 2 ? ' et al.' : ''} (${r.year || 'n.d.'})`;
+  const out = [];
+  const seen = new Set();
+  for (const f of abstractFindings || []) {
+    if (!f.sourceRefId || f.nonTechnicalWords < 10) continue;
+    const para = paragraphs.find((p) => p.index === f.paragraphIndex);
+    if (!para) continue;
+    const text = para.text;
+    // The sentence holding the passage
+    const before = text.slice(0, f.startOffset);
+    const startM = before.match(/.*[.!?]\s+(?=[A-Z(])/s);
+    const sStart = startM ? startM[0].length : 0;
+    const after = text.slice(f.endOffset);
+    const endM = after.match(/[.!?](?=\s+[A-Z]|\s*$)/);
+    const sEnd = endM ? f.endOffset + endM.index + 1 : text.length;
+    const cited = citations
+      .filter((c) => c.paragraphIndex === para.index && c.startOffset >= sStart && c.startOffset < sEnd)
+      .map((c) => refOfCitation.get(c.id))
+      .filter(Boolean);
+    if (cited.length === 0 || cited.includes(f.sourceRefId)) continue;
+    const key = `${para.index}:${sStart}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const sectionId = inferRubricSectionId(paragraphSections[para.index] || f.section, 'body');
+    if (sectionId === 'faith_science' || sectionId === 'bibliography') continue;
+    // Which content row: the paragraph's place in its section (Paragraph 1/2/3), or Paragraphs B in the Body
+    const sameSection = paragraphs.filter((p) => inferRubricSectionId(paragraphSections[p.index] || '', '') === sectionId && !p.isHeading);
+    const nth = Math.max(0, sameSection.findIndex((p) => p.index === para.index));
+    const criterionId =
+      sectionId === 'body'
+        ? 'body_evidence'
+        : sectionId === 'introduction'
+          ? ['intro_p1', 'intro_p2', 'intro_p3'][Math.min(2, nth)]
+          : sectionId === 'discussion'
+            ? ['disc_p1', 'disc_p2', 'disc_p3'][Math.min(2, nth)]
+            : 'abs_synthesis';
+    out.push({
+      paragraphIndex: para.index,
+      section: paragraphSections[para.index] || f.section,
+      sectionId,
+      criterionId,
+      sentence: text.slice(sStart, sEnd).trim(),
+      sourceLabel: label(refById.get(f.sourceRefId) || { firstAuthorLast: f.sourceLabel }),
+      citedLabel: [...new Set(cited)].map((id) => label(refById.get(id) || {})).join(' and '),
+      words: f.nonTechnicalWords,
+    });
+  }
+  return out;
 }

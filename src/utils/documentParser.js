@@ -847,7 +847,8 @@ export async function parsePdfFile(file, { onProgress } = {}) {
   pdfjsLib.GlobalWorkerOptions.workerSrc = workerModule.default;
 
   const arrayBuffer = await file.arrayBuffer();
-  const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(arrayBuffer) });
+  // Pictures come back as raw pixels rather than browser-made bitmaps, so OCR reads the same pixels in every browser
+  const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(arrayBuffer), isOffscreenCanvasSupported: false });
   const pdf = await loadingTask.promise;
 
   let pdfMetaInfo = {};

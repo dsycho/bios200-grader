@@ -20,6 +20,92 @@ import { ERROR_CATEGORIES } from '../utils/geminiGrader.js';
 import { VERIFICATION_STATUS } from '../utils/sourceVerifier.js';
 import { subCriterionLabel } from '../utils/subCriteria.js';
 
+/** "Add a deduction" under one rubric row: row, points, and the note that goes into the report and Canvas comment. */
+function RowDeductionForm({ section, onAdd }) {
+  const rows = section.subCriteria || [];
+  const [open, setOpen] = useState(false);
+  const [criterionId, setCriterionId] = useState(rows[0]?.id || '');
+  const [points, setPoints] = useState('0.5');
+  const [note, setNote] = useState('');
+  if (rows.length === 0) return null;
+  if (!open) {
+    return (
+      <button
+        type="button"
+        id={`add-deduction-${section.sectionId}`}
+        onClick={() => setOpen(true)}
+        className="text-[10.5px] font-semibold text-[#9B1C2E] hover:underline cursor-pointer px-0.5"
+      >
+        + Add a deduction under a rubric row
+      </button>
+    );
+  }
+  const pts = Number(points);
+  const valid = criterionId && pts > 0 && note.trim().length > 0;
+  return (
+    <form
+      className="rounded-lg border border-[#E3E0D7] bg-white px-2.5 py-2 space-y-1.5"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!valid) return;
+        onAdd({ criterionId, points: Math.round(pts * 2) / 2, note: note.trim() });
+        setNote('');
+        setOpen(false);
+      }}
+    >
+      <div className="flex flex-wrap items-center gap-1.5">
+        <select
+          aria-label="Rubric row"
+          value={criterionId}
+          onChange={(e) => setCriterionId(e.target.value)}
+          className="text-[11px] px-1.5 py-1 rounded border border-[#D8D4C9] bg-white"
+        >
+          {rows.map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.name} ({c.earnedPoints}/{c.maxPoints})
+            </option>
+          ))}
+        </select>
+        <span className="text-[11px] text-[#707884]">−</span>
+        <input
+          aria-label="Points to deduct"
+          type="number"
+          min={0.5}
+          step={0.5}
+          value={points}
+          onChange={(e) => setPoints(e.target.value)}
+          className="w-14 text-right font-mono-code text-[11px] px-1.5 py-1 rounded border border-[#D8D4C9]"
+        />
+        <span className="text-[11px] text-[#707884]">pts</span>
+      </div>
+      <textarea
+        aria-label="What the student should fix"
+        rows={2}
+        value={note}
+        onChange={(e) => setNote(e.target.value)}
+        placeholder="What to fix, as the student will read it (e.g. the result in paragraph 2 belongs to another study)"
+        className="w-full text-[11px] px-1.5 py-1 rounded border border-[#D8D4C9]"
+      />
+      <div className="flex gap-1.5">
+        <button
+          type="submit"
+          disabled={!valid}
+          className="px-2 py-1 rounded text-[11px] font-semibold bg-[#9B1C2E] text-white disabled:opacity-50 cursor-pointer"
+        >
+          Add deduction
+        </button>
+        <button
+          type="button"
+          onClick={() => setOpen(false)}
+          className="px-2 py-1 rounded text-[11px] font-semibold border border-[#D8D4C9] cursor-pointer"
+        >
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}
+
 export default function GradingReportTab({
   student,
   config,
@@ -28,17 +114,19 @@ export default function GradingReportTab({
   onRunGemini,
   onUpdatePointOverride,
   onResetOverrides,
+  onAddRowDeduction,
+  onRemoveRowDeduction,
   onExportMarkdown,
   onOpenSettings,
 }) {
   const [copiedKey, setCopiedKey] = useState(null);
   const [showEmptyCategories, setShowEmptyCategories] = useState(false);
 
-  const { layer2, verifications, grading, pointOverrides } = student;
-  const eff = computeEffectiveScores(grading, pointOverrides);
+  const { layer2, verifications, grading, pointOverrides, rowDeductions } = student;
+  const eff = computeEffectiveScores(grading, pointOverrides, rowDeductions);
   const complianceRows = buildComplianceRows(student, config);
   const cutoffYear = new Date().getFullYear() - config.recencyYears;
-  const hasOverrides = Object.keys(pointOverrides || {}).length > 0;
+  const hasOverrides = Object.keys(pointOverrides || {}).length > 0 || (rowDeductions?.length || 0) > 0;
   const yearMismatchRefIds = new Set((layer2.crossCheck.yearMismatchPairs || []).map((p) => p.reference.id));
   const authorTypoRefIds = new Set((layer2.crossCheck.authorTypoPairs || []).map((p) => p.reference.id));
 
@@ -329,10 +417,20 @@ export default function GradingReportTab({
                             ) : (
                               <span className="shrink-0 mt-1 w-1.5 h-1.5 rounded-full bg-[#DC2626]" />
                             )}
-                            <span>
+                            <span className="flex-1">
                               <strong className="text-[#991B1B]">{reason.category}:</strong>{' '}
                               {reason.explanation}
                             </span>
+                            {reason.instructorDeductionId && onRemoveRowDeduction && (
+                              <button
+                                type="button"
+                                onClick={() => onRemoveRowDeduction(student.id, reason.instructorDeductionId)}
+                                className="shrink-0 text-[10px] font-semibold text-[#991B1B] underline hover:no-underline cursor-pointer"
+                                aria-label="Remove this deduction"
+                              >
+                                Remove
+                              </button>
+                            )}
                           </li>
                           ),
                         )}
@@ -358,6 +456,14 @@ export default function GradingReportTab({
                       ? ' (run Gemini Deep Grade for content & scientific accuracy review).'
                       : '.'}
                   </div>
+                )}
+
+                {/* The instructor's own deduction under one rubric row (content the automatic checks can't judge) */}
+                {onAddRowDeduction && !sec.isOverridden && (
+                  <RowDeductionForm
+                    section={sec}
+                    onAdd={(d) => onAddRowDeduction(student.id, { ...d, sectionId: sec.sectionId })}
+                  />
                 )}
 
                 {/* No-Penalty Coaching Tips (0 pts) */}

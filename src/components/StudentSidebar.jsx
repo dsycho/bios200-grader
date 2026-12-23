@@ -146,7 +146,7 @@ export default function StudentSidebar({
         ) : (
           students.map((st) => {
             const isSelected = st.id === selectedId;
-            const eff = computeEffectiveScores(st.grading, st.pointOverrides);
+            const eff = computeEffectiveScores(st.grading, st.pointOverrides, st.rowDeductions);
             const wc = st.layer1.split.manuscriptWordCount;
             const wcOk = wc >= config.minWords;
             const ver = getVerificationSummary(st);

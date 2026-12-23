@@ -79,6 +79,7 @@ export function bibErrorKind(message) {
   if (/Uses "et al\."/i.test(m)) return '"et al." instead of all authors';
   if (/First name spelled out/i.test(m)) return 'first names spelled out';
   if (/initials-first/i.test(m)) return 'coauthor names initials-first';
+  if (/Coauthor names don't match the published article/i.test(m)) return 'wrong coauthors';
   if (/Title Case/i.test(m)) return 'title in Title Case';
   if (/Species epithet capitalized|Capitalized species epithet/i.test(m)) return 'capitalized species epithet';
   if (/unabbreviated word|Mixes unabbreviated/i.test(m)) return 'mixed journal abbreviations';

@@ -951,6 +951,7 @@ function parseSingleReferenceEntry(para, idx, declaredType, std = resolveGrading
     firstAuthorNorm: normalizeAuthorLast(firstAuthorLast),
     secondAuthorLast,
     secondAuthorNorm: secondAuthorLast ? normalizeAuthorLast(secondAuthorLast) : null,
+    allAuthorSurnames: allSurnames,
     authorCount,
     year,
     title,
