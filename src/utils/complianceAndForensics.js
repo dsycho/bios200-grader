@@ -454,8 +454,15 @@ export function runLayer1Analysis(paper, config, manualSplitIndex = null) {
     sectionCheck,
     quotes,
     forensics,
+    // Text read from page pictures (OCR): accented letters and similar shapes can be misread
+    readFromPictures: paper.metadata?.textSource === 'ocr',
   };
 }
+
+const TURNITIN_BRIDGE_WORDS = new Set([
+  'a', 'an', 'the', 'of', 'in', 'on', 'at', 'to', 'for', 'by', 'with', 'from', 'and', 'or', 'as', 'is', 'are', 'was',
+  'were', 'be', 'it', 'its', 'this', 'that', 'than',
+]);
 
 // Standard technical/statistical tokens and generic biology boilerplate excluded from the consecutive non-technical word count
 const TECHNICAL_STAT_TOKENS = new Set([
@@ -761,7 +768,23 @@ export function scanTurnitinMatches(
       }
       const nonTechnicalWords = counted.size;
       if (nonTechnicalWords < o.patchwritingMinWords) continue;
-      const severity = nonTechnicalWords >= o.verbatimMinWords ? 'verbatim' : 'patchwriting';
+      // Verbatim copying needs one unbroken highlighted run; pieces separated by changed content words are
+      // patchwriting. A gap of up to 2 unhighlighted numbers or short function words ("at 3") doesn't break a run.
+      const bridgeable = (w) => /^[\d.,%>=<±–-]+$/.test(w) || TURNITIN_BRIDGE_WORDS.has(norm(w));
+      let longestRun = 0;
+      let run = 0;
+      let gap = 0;
+      for (let k = 0; k < words.length; k += 1) {
+        if (hits[k] !== '1') {
+          gap += 1;
+          if (!bridgeable(words[k]) || gap > 2) run = 0;
+          continue;
+        }
+        gap = 0;
+        if (counted.has(k)) run += 1;
+        longestRun = Math.max(longestRun, run);
+      }
+      const severity = longestRun >= o.verbatimMinWords ? 'verbatim' : 'patchwriting';
       findings.push({
         source: 'turnitin',
         matchNumber: match.number,
@@ -770,6 +793,7 @@ export function scanTurnitinMatches(
         sourceLabel: `Turnitin match #${match.number}`,
         totalMatchedWords: piece.matchedWords,
         nonTechnicalWords,
+        longestCopiedRun: longestRun,
         startOffset,
         endOffset,
         passage: passage.trim(),

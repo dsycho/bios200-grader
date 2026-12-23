@@ -14,7 +14,7 @@ import {
   upscaleRgba,
 } from '../src/utils/pageOcr.js';
 import { runLayer1Analysis } from '../src/utils/complianceAndForensics.js';
-import { runLayer2Analysis, cleanReferenceText } from '../src/utils/pechenikLinter.js';
+import { runLayer2Analysis, cleanReferenceText, repairOcrDoiText } from '../src/utils/pechenikLinter.js';
 import { runWritingConsistencyAnalysis } from '../src/utils/writingConsistency.js';
 import { runStylometryAnalysis } from '../src/utils/stylometry.js';
 import { computeDeterministicBaseline } from '../src/utils/geminiGrader.js';
@@ -214,7 +214,7 @@ test('Writing consistency: two paragraphs pasted together under another heading 
 });
 
 test('Report export: the section table lists each sub-criterion with its points', () => {
-  const intro = `Fungal threads matter because ${COPIED} (Adams et al., 2023). Our review asks how drought changes these networks.`;
+  const intro = `Fungal threads matter because ${COPIED} (Adams et al., 2023). Our review asks: how does drought change these networks?`;
   const { paper, l1, l2, wc, baseline } = gradePaper(paperWith(intro), {
     turnitinMatches: [{ number: 4, matchedWords: 26, pieces: [{ text: COPIED, matchedWords: 26, spanWords: 26, hits: '1'.repeat(26) }] }],
   });
@@ -429,4 +429,102 @@ test('Links: authors need no "and"; any link is accepted; a missing link or a DO
   const { baseline: after } = gradePaper(paras, {}, { 'ref-1': v });
   const pech = after.rubricScores.find((s) => s.sectionId === 'bibliography').subCriteria.find((x) => x.id === 'bib_pechenik');
   assert.match(pech.reasons.map((r) => r.explanation).join(' '), /link doesn't open the article/);
+});
+
+test('Page-picture DOI damage is repaired, and entries glued after a damaged DOI are split again', () => {
+  assert.equal(repairOcrDoiText('Soil Biol. 4: 9. 10,1016/j,soil.2021.104455'), 'Soil Biol. 4: 9. 10.1016/j.soil.2021.104455');
+  assert.equal(repairOcrDoiText('Fungi 3(2):7. 10.3390/fungi 30200071'), 'Fungi 3(2):7. 10.3390/fungi30200071');
+  assert.equal(repairOcrDoiText('Env. Health 2:4. 10.1186/540404-021-0007-1'), 'Env. Health 2:4. 10.1186/s40404-021-0007-1');
+
+  const lines = [
+    'Adams, R., Baker, T., Ng, L. 2023. Soil fungi under',
+    'drought. J. Plant Ecol. 16(2): 1-9. 10,1016/j,pee.2023.01.001',
+    'Baker, T., Ng, L. 2024. Fungal networks in',
+    'dry soils. Soil Biol. 12(1): 20-31. 10.3390/soil 12010020',
+    'Cole, P., Diaz, M. 2024. Roots in drought. Forest Sci. 30(2): 77-90. https://doi.org/10.1000/test.0003',
+  ];
+  const paras = paperWith('Fungi move water between trees (Adams et al., 2023; Baker and Ng, 2024; Cole and Diaz, 2024).');
+  paras.splice(paras.length - REFS.length, REFS.length, ...lines.map((text) => ({ text })));
+  const refs = gradePaper(paras).l2.references;
+  assert.deepEqual(refs.map((r) => r.firstAuthorLast), ['Adams', 'Baker', 'Cole']);
+  assert.deepEqual(refs.map((r) => r.doi), ['10.1016/j.pee.2023.01.001', '10.3390/soil12010020', '10.1000/test.0003']);
+});
+
+test('A citation with a one-letter name slip AND a one-year slip is one source with two errors, not missing + unused', () => {
+  const paras = paperWith('Fungi move water between trees (Adams et al., 2023).', 'Network size grew with rainfall (Bakker and Ng 2023).');
+  const { baseline } = gradePaper(paras);
+  const bib = baseline.rubricScores.find((s) => s.sectionId === 'bibliography');
+  assert.ok(!bib.deductionReasons.some((r) => r.category === 'Unused / missing / duplicate refs'), JSON.stringify(bib.deductionReasons));
+  const body = baseline.rubricScores.find((s) => s.sectionId === 'body');
+  const cats = body.deductionReasons.map((r) => r.category);
+  assert.ok(cats.includes('Misspelled author surname'));
+  assert.ok(cats.includes('Citation year mismatch'));
+});
+
+test('Read from page pictures: names one vowel apart are a note (an accent misread), not a misspelling', () => {
+  const lines = ['Benitez, I., Ruiz, E. 2023. Soil fungi under drought. J. Plant Ecol. 16(2): 1-9. https://doi.org/10.1000/test.0001', REFS[1]];
+  const paras = paperWith('Fungi move water between trees (Banitez and Ruiz, 2023; Baker and Ng, 2024).');
+  paras.splice(paras.length - REFS.length, REFS.length, ...lines.map((text) => ({ text })));
+  const typed = gradePaper(paras).baseline;
+  const pictured = gradePaper(paras, { textSource: 'ocr' }).baseline;
+  const charged = (b) => b.rubricScores.flatMap((s) => s.deductionReasons).some((r) => r.category === 'Misspelled author surname');
+  assert.equal(charged(typed), true, 'a typed paper is charged');
+  assert.equal(charged(pictured), false, 'a page-picture paper gets a note');
+});
+
+test('Turnitin: -2 needs one unbroken copied run; short gaps ("at 3") bridge, changed words break it', () => {
+  const copied =
+    'plants in the watered plots kept a higher share of green leaves and lower branch loss at 3 months after the dry season ended in every plot';
+  const words = copied.split(' ');
+  const gapAt = (idxs) => words.map((_, i) => (idxs.includes(i) ? '0' : '1')).join('');
+  const run = (hits) => {
+    const intro = `Fungal threads matter because ${copied} (Adams et al., 2023). Our review asks how drought changes these networks.`;
+    const { baseline } = gradePaper(paperWith(intro), {
+      turnitinMatches: [{ number: 6, matchedWords: words.length, pieces: [{ text: copied, matchedWords: words.length, spanWords: words.length, hits }] }],
+    });
+    return baseline.rubricScores.find((s) => s.sectionId === 'introduction').subCriteria.find((c) => c.id === 'intro_voice').earnedPoints;
+  };
+  assert.equal(run(gapAt([words.indexOf('at'), words.indexOf('3')])), 0, '"at 3" unhighlighted still counts as one copied run (-2)');
+  assert.equal(run(gapAt([words.indexOf('kept'), words.indexOf('share'), words.indexOf('branch')])), 2, 'changed words in between: paraphrase note only');
+});
+
+test('Content checks: review question, concrete future study, and primary studies described with details', async () => {
+  const { checkReviewQuestion, checkFutureStudy, checkPrimaryStudyDetail } = await import('../src/utils/contentChecks.js');
+  const build = (intro, body, discussion) => {
+    const paras = paperWith(intro, body);
+    paras.splice(paras.length - REFS.length - 1, 0, { text: 'Discussion', isHeading: true }, { text: discussion });
+    return gradePaper(paras);
+  };
+  const statement = 'Fungi move water between trees (Adams et al., 2023). This review examines how drought changes fungal networks.';
+  const question = 'Fungi move water between trees (Adams et al., 2023). How does drought change fungal networks?';
+  const vague = 'Both themes show fungi matter. More research should be done on how fungi respond to drought.';
+  const concrete = 'Future studies should compare watered and droughted plots over 3 years, measuring network size against a control group.';
+  const thin = 'Adams et al. (2023) say fungi help trees. Baker and Ng (2024) saw more fungi in wet soil.';
+  const rich =
+    'Adams et al. (2023) exposed 40 seedlings to drought for 12 weeks and measured 30% less water transfer. Baker and Ng (2024) sampled 18 plots and found networks twice as large after rain.';
+
+  const a = build(statement, thin, vague);
+  assert.equal(checkReviewQuestion(a.l1)?.criterionId, 'intro_p3');
+  assert.equal(checkFutureStudy(a.l1)?.criterionId, 'disc_p3');
+  const refs = a.l2.references.map((r) => ({ ...r, declaredType: 'primary' }));
+  assert.equal(checkPrimaryStudyDetail(a.l1, { ...a.l2, references: refs })?.criterionId, 'body_evidence');
+  const cats = a.baseline.rubricScores.flatMap((s) => s.deductionReasons.map((r) => r.category));
+  assert.ok(cats.includes('Paragraph 3: no review question') && cats.includes('Paragraph 3: future study not concrete'), cats.join(' | '));
+
+  const b = build(question, rich, concrete);
+  assert.equal(checkReviewQuestion(b.l1), null);
+  assert.equal(checkFutureStudy(b.l1), null);
+  const named = build(question, rich, 'Next, studies should check root tissue for faster cell division and stress markers after salt exposure.');
+  assert.equal(checkFutureStudy(named.l1), null, 'names the tissue, the exposure and what to look for');
+  const refsB = b.l2.references.map((r) => ({ ...r, declaredType: 'primary' }));
+  assert.equal(checkPrimaryStudyDetail(b.l1, { ...b.l2, references: refsB }), null);
+});
+
+test('Acronyms: "conditions such as anemia, PCOS, and asthma" is a list, not a definition of PCOS', () => {
+  const paras = paperWith(
+    'Fungi move water between trees (Adams et al., 2023). How does drought change these networks?',
+    'Dry seasons were linked to polycystic ovarian syndrome in one survey (Baker and Ng, 2024). Other conditions such as anemia, PCOS, and asthma were tracked too (Baker and Ng, 2024).',
+  );
+  const { wc } = gradePaper(paras);
+  assert.ok(wc.acronymErrors.some((e) => e.acronymBase === 'PCOS'), JSON.stringify(wc.acronymErrors));
 });

@@ -19,6 +19,7 @@ import {
 import { VERIFICATION_STATUS } from './sourceVerifier.js';
 import { SCRIPTURE_BOOK_REGEX, scanAbstractWordSpans, scanTurnitinMatches } from './complianceAndForensics.js';
 import { scanProveLanguage } from './writingConsistency.js';
+import { runContentChecks } from './contentChecks.js';
 import {
   describeInTextErrors,
   inTextErrorKind,
@@ -869,6 +870,11 @@ export function computeDeterministicBaseline(
     );
   }
 
+  // --- Content checks: review question, concrete future study, primary-study detail ---
+  for (const f of runContentChecks(layer1, layer2)) {
+    addSectionReason(f.sectionId, f.category, f.points, f.explanation, f.criterionId);
+  }
+
   // --- Category 3: Pechenik In-Text Citation Errors + Year Mismatches (Body Citation Mechanics) ---
   // End-of-block / clumped citations inside cited blocks are waived (0 pts coaching tips only)
   for (const clumped of layer2.clumpedParagraphs || []) {
@@ -986,9 +992,10 @@ export function computeDeterministicBaseline(
         refLabel: `${r.firstAuthorLast || 'Entry'} (${r.year || 'n.d.'})`,
         message: verifications[r.id].coauthorDiscrepancy,
       })),
-    // After Verify All: a DOI that doesn't open the article (the article itself was found by its title)
+    // After Verify All: a DOI that doesn't open the article (the article itself was found by its title). In text read
+    // from page pictures the DOI may only be misread, so there it is a note to check instead (below)
     ...refs
-      .filter((r) => verifications?.[r.id]?.brokenLinkDiscrepancy)
+      .filter((r) => verifications?.[r.id]?.brokenLinkDiscrepancy && !layer1.readFromPictures)
       .map((r) => ({
         rule: 'broken_link',
         refId: r.id,
@@ -996,6 +1003,14 @@ export function computeDeterministicBaseline(
         message: verifications[r.id].brokenLinkDiscrepancy,
       })),
   ];
+  if (layer1.readFromPictures) {
+    for (const r of refs.filter((x) => verifications?.[x.id]?.brokenLinkDiscrepancy)) {
+      addSectionTip(
+        'bibliography',
+        `${r.firstAuthorLast || 'Entry'} (${r.year || 'n.d.'}): ${verifications[r.id].brokenLinkDiscrepancy} This copy was read from page pictures, so check the DOI on the original (0 pts unless it really is wrong).`,
+      );
+    }
+  }
   // A web link instead of a DOI is accepted; the app can't open it, so the instructor is asked to
   for (const r of refs.filter((x) => x.otherLink)) {
     addSectionTip(

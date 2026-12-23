@@ -778,16 +778,28 @@ function extractAllAuthorSurnames(authorBlock) {
   return surnames;
 }
 
+/**
+ * DOI damage from reading page pictures (OCR): commas for periods ("10,1016/j,abc…"), a space inside the
+ * suffix ("…/fungi 12345678"), and "s" read as "5" in Springer/BMC suffixes ("10.1186/540404-…").
+ */
+export function repairOcrDoiText(text) {
+  return String(text || '')
+    .replace(/\b10,(\d{4,9})\/([a-z]{1,3}),(?=[a-z])/gi, '10.$1/$2.')
+    .replace(/\b10,(\d{4,9})\//g, '10.$1/')
+    .replace(/(\b10\.\d{4,9}\/[A-Za-z][A-Za-z.\-]*[A-Za-z.])\s+(\d{4,}[\w.\-]*)/g, '$1$2')
+    .replace(/\b10\.(1186|1007)\/5(\d{4,5}-)/g, '10.$1/s$2');
+}
+
 // A times-cited tag some classes add after each entry ("(1x)", "(3×)", "(cited 2 times)") is not part of the reference
 const TIMES_CITED_TAG_RE = /\s*\((?:cited\s*)?\d{1,3}\s*[x×]\)\.?\s*$|\s*\(cited\s+\d{1,3}\s+times?\)\.?\s*$/i;
 
 /** Drops a trailing times-cited tag and repairs DOI links that page reading (OCR) split or misread. */
 export function cleanReferenceText(text) {
-  let t = String(text || '').trim().replace(TIMES_CITED_TAG_RE, '').trim();
+  let t = repairOcrDoiText(String(text || '').trim()).replace(TIMES_CITED_TAG_RE, '').trim();
   // OCR reads the "j." that starts Elsevier DOI suffixes as ";." ("10.1016/;.abc…")
   t = t.replace(/(doi\.org\/10\.\d{4,9}\/);\./gi, '$1j.');
   // A DOI broken across lines after a period ("…/abcd. 12345") at the end of the entry is one DOI
-  t = t.replace(/(https?:\/\/(?:dx\.)?doi\.org\/10\.\d{4,9}\/\S*\.)\s+([A-Za-z0-9][\w.\-]*)$/i, '$1$2');
+  t = t.replace(/((?:https?:\/\/(?:dx\.)?doi\.org\/)?\b10\.\d{4,9}\/\S*\.)\s+([A-Za-z0-9][\w.\-]*)$/i, '$1$2');
   return t;
 }
 
@@ -855,7 +867,7 @@ function parseSingleReferenceEntry(para, idx, declaredType, std = resolveGrading
   const authorBlock = yearIndex > 0 ? raw.slice(0, yearIndex).trim().replace(/[.,\s]+$/, '') : raw.split(/\.\s+/)[0];
 
   if (/&/.test(authorBlock)) {
-    errors.push('Uses "&" in author list — Pechenik uses "and" before the final author, never "&".');
+    errors.push('Uses "&" in author list — Pechenik separates authors with commas only, never "&".');
   }
 
   if (/\bet\.?\s+al\.?/i.test(authorBlock)) {
@@ -1127,7 +1139,7 @@ export function lintReferenceList(bibliographyParagraphs, config = null) {
   const normalizedBibParas = [];
   let numberedEntries = 0;
   for (const para of bibliographyParagraphs) {
-    let trimmed = para.text.trim();
+    let trimmed = repairOcrDoiText(para.text.trim());
     if (!trimmed) continue;
     if (/^\d{1,3}$/.test(trimmed)) continue;
     // Per-entry notes such as "Citations: 7" are not part of the reference
@@ -1186,7 +1198,12 @@ export function lintReferenceList(bibliographyParagraphs, config = null) {
       (BIB_TOP_HEADING_RE.test(prevText) ||
         (prevText.length <= 70 && (BIB_PRIMARY_SUBHEADING_RE.test(prevText) || BIB_REVIEW_SUBHEADING_RE.test(prevText))));
 
+    // A line that opens with authors and their year ("Lee, A., Kim, B. 2024. Title…") starts an entry once the
+    // previous entry has its own year, even when page reading damaged how that entry ended
+    const startsWithAuthorsAndYear = /^\p{Lu}[\p{L}'’-]+,\s+[\s\S]{0,400}?\p{Lu}\.\s*(?:19|20)\d{2}[a-z]?\.(?:\s|$)/u.test(trimmed);
+    const prevHasOwnYear = /(?:^|[\s.,])(?:19|20)\d{2}[a-z]?\.\s/.test(`${prevText} `);
     const prevLooksComplete =
+      (startsWithAuthorsAndYear && prevHasOwnYear) ||
       !prev ||
       prevIsHeading ||
       (/\b(?:19|20)\d{2}\b/.test(prev.text) &&
@@ -1637,6 +1654,28 @@ export function crossCheckCitations(citations, references) {
         authorTypoPairs.push({ citation: cit, reference: typoRef });
         pairedCiteIds.add(cit.id);
         pairedRefIds.add(typoRef.id);
+        continue;
+      }
+    }
+
+    // 4. Both slips at once: surname one letter off AND year one off ("Davies 2020" for "Davis … 2021"), matched only
+    // to an otherwise uncited entry with no other candidate: one source with two errors, not a missing + an unused one
+    if (cit.firstAuthorNorm.length >= 4 && cit.year) {
+      const both = unusedReferences.filter(
+        (r) =>
+          !pairedRefIds.has(r.id) &&
+          r.firstAuthorNorm &&
+          r.firstAuthorNorm.length >= 4 &&
+          r.firstAuthorNorm !== cit.firstAuthorNorm &&
+          r.year &&
+          Math.abs(r.year - cit.year) === 1 &&
+          editDistanceLinter(cit.firstAuthorNorm, r.firstAuthorNorm) === 1,
+      );
+      if (both.length === 1) {
+        authorTypoPairs.push({ citation: cit, reference: both[0] });
+        yearMismatchPairs.push({ citation: cit, reference: both[0] });
+        pairedCiteIds.add(cit.id);
+        pairedRefIds.add(both[0].id);
       }
     }
   }

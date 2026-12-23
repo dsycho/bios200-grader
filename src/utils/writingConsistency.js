@@ -318,6 +318,21 @@ export function scanProveLanguage(manuscriptParagraphs, paragraphSections, permi
   return findings;
 }
 
+/** True when two names differ in exactly one position and both letters there are vowels (accents removed). */
+export function differsByOneVowel(a, b) {
+  const plain = (x) => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const x = plain(a);
+  const y = plain(b);
+  if (x.length !== y.length) return false;
+  let diffs = 0;
+  for (let i = 0; i < x.length; i += 1) {
+    if (x[i] === y[i]) continue;
+    diffs += 1;
+    if (!/[aeiouy]/.test(x[i]) || !/[aeiouy]/.test(y[i])) return false;
+  }
+  return diffs === 1;
+}
+
 export function runWritingConsistencyAnalysis(layer1, layer2, config = null) {
   const std = resolveGradingStandard(config);
   const { split, sectionCheck } = layer1;
@@ -418,6 +433,20 @@ export function runWritingConsistencyAnalysis(layer1, layer2, config = null) {
       const key = `${isSecondAuthorTypo ? orphan.secondAuthorNorm : orphan.firstAuthorNorm}|${ref.id}`;
       if (seenAuthorTypos.has(key)) continue;
       seenAuthorTypos.add(key);
+      // In text read from page pictures, one vowel apart is usually an accented letter misread ("Montánchez" read
+      // as "Banitez" in one place and "Benitez" in another): a note to check, not a deduction
+      if (layer1.readFromPictures && differsByOneVowel(wrongName, rightName)) {
+        styleTips.push({
+          categoryId: 'spelling_typos',
+          location: `${sectionLabel(orphan.section)} (Paragraph ${orphan.paragraphIndex + 1})`,
+          original: orphan.fullParen,
+          explanation: `Tip (0 pts): "${wrongName}" in the text vs. "${rightName}" in the bibliography differ by one vowel — likely an accented letter misread from the page picture; check the original.`,
+          correction: rightName,
+          deduction: 0,
+          isTip: true,
+        });
+        continue;
+      }
       spellingErrors.push({
         categoryId: 'spelling_typos',
         location: `${sectionLabel(orphan.section)} (Paragraph ${orphan.paragraphIndex + 1})`,
@@ -470,9 +499,13 @@ export function runWritingConsistencyAnalysis(layer1, layer2, config = null) {
     const sec = sectionCheck.paragraphSections[para.index];
     const loc = `${sectionLabel(sec)} (Paragraph ${para.index + 1})`;
 
-    const recordDef = (rawTerm, acr, defEnd) => {
+    const recordDef = (rawTerm, acr, defEnd, strict = false) => {
       const words = rawTerm.trim().split(/\s+/);
       const acrClean = acronymBase(acr);
+      // "a, b, PCOS, and c" is a list, not a definition: the comma form needs the spelled-out term itself
+      const knownTermRe = KNOWN_SPELLED_TERMS_FOR_ACRONYMS[acr] || KNOWN_SPELLED_TERMS_FOR_ACRONYMS[acrClean];
+      if (strict && knownTermRe && !new RegExp(`${knownTermRe.source}$`, 'i').test(rawTerm.trim())) return;
+      let initialMatched = false;
       const neededWords = Math.min(words.length, Math.max(2, acrClean.length + 1));
       let bestTerm = words.slice(-Math.min(words.length, acrClean.length)).join(' ');
       for (let len = 2; len <= neededWords; len += 1) {
@@ -480,9 +513,11 @@ export function runWritingConsistencyAnalysis(layer1, layer2, config = null) {
         const cleanedCand = candidate.replace(/^(?:the|a|an|of|for|in|called|with|and|or)\s+/i, '');
         if (cleanedCand && cleanedCand[0].toUpperCase() === acrClean[0]) {
           bestTerm = cleanedCand;
+          initialMatched = true;
           break;
         }
       }
+      if (strict && !initialMatched) return;
       bestTerm = bestTerm.replace(/^(?:the|a|an|of|for|in|called|with|and|or)\s+/i, '').trim();
       if (bestTerm.split(/[\s-]+/).filter(Boolean).length < 2) return;
 
@@ -507,7 +542,7 @@ export function runWritingConsistencyAnalysis(layer1, layer2, config = null) {
     defCommaRe.lastIndex = 0;
     while ((m = defCommaRe.exec(para.text)) !== null) {
       if (UNIVERSAL_ACRONYMS.has(m[2])) continue;
-      recordDef(m[1], m[2], m.index + m[0].length);
+      recordDef(m[1], m[2], m.index + m[0].length, true);
     }
   }
 
