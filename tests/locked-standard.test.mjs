@@ -8,6 +8,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { DEFAULT_CONFIG } from '../src/data/rubric.js';
+import { planPdfPages } from '../src/utils/documentParser.js';
 import { runLayer1Analysis } from '../src/utils/complianceAndForensics.js';
 import { runLayer2Analysis } from '../src/utils/pechenikLinter.js';
 import { runWritingConsistencyAnalysis } from '../src/utils/writingConsistency.js';
@@ -443,5 +444,115 @@ test('11. Layer 4 Gemini Deep Grade prompt includes all locked rules and does no
   assert.ok(prompt.includes('10-Word Floor') && prompt.includes('10–14 consecutive non-technical words') && prompt.includes('15+ consecutive non-technical words'), 'Includes 10-word copying floor');
   assert.ok(prompt.includes('formal literary-genre or historical-context commentary') && prompt.includes('personal/vocational calling'), 'Includes Faith & Science genre waiver + vocation check');
   assert.ok(prompt.includes('ALWAYS spell out "Paragraph" / "Paragraphs" (NEVER abbreviate as "Para")'), 'Includes Paragraph formatting rule');
+  assert.ok(prompt.includes('Context over raw %'), 'Includes Turnitin context-over-raw-% rule');
   assert.ok(prompt.includes('UNIQUE_TAIL_MARKER_35K'), 'Does not truncate papers longer than 28,000 characters');
 });
+
+test('12. Contextual Turnitin / word-similarity rule: exclusions, <10 = 0, 10–14 = -0.5, 15+ = -2.0, Context over raw %', () => {
+  const realAbstract =
+    'In a double-blind placebo-controlled randomized controlled trial with statistically significant differences across 95% confidence intervals for short-chain fatty acids crossing the blood-brain barrier, we observed that daily dietary fiber shifts gut signaling. Specifically, prolonged dietary deprivation rapidly reshaped cellular energy balance across developing brain regions during early maturation. Furthermore, seasonal shifts in community foraging habits strongly predicted winter survival across northern forest valleys when snow cover lingered past April.';
+
+  const makeVerified = (refId) => ({
+    [refId]: {
+      refId,
+      status: VERIFICATION_STATUS.VERIFIED,
+      isPeerReviewed: true,
+      isWithinRecency: true,
+      abstract: realAbstract,
+      inferredArticleKind: 'primary',
+      verifiedRecord: { sourceApi: 'CrossRef', title: 'Test study', year: 2023, journal: 'Sci. Rep.' },
+    },
+  });
+
+  // Case A: Only technical/statistical boilerplate + short (<10) overlap -> 0 pts!
+  const techOnly = runFullPipeline(
+    [
+      { text: 'Body', isHeading: true },
+      'In a double-blind placebo-controlled randomized controlled trial with statistically significant differences across 95% confidence intervals for short-chain fatty acids crossing the blood-brain barrier, outcomes were evaluated (Adams and Lee, 2023).',
+      { text: 'Bibliography', isHeading: true },
+      VALID_REF('Adams', 2023),
+    ],
+    { verifications: makeVerified('ref-1') },
+  );
+  assert.equal(
+    techOnly.baseline.deductionSummary.find((r) => r.id === 'academic_integrity').points,
+    0,
+    'Technical/statistical boilerplate with <10 non-technical words must be 0 pts',
+  );
+
+  // Case A2: 9 consecutive non-technical words (<10 floor) -> 0 pts!
+  const nineWordRun = runFullPipeline(
+    [
+      { text: 'Introduction', isHeading: true },
+      'Researchers showed that prolonged dietary deprivation rapidly reshaped cellular energy balance across tissues (Adams and Lee, 2023).',
+      { text: 'Bibliography', isHeading: true },
+      VALID_REF('Adams', 2023),
+    ],
+    { verifications: makeVerified('ref-1') },
+  );
+  assert.equal(
+    nineWordRun.baseline.deductionSummary.find((r) => r.id === 'academic_integrity').points,
+    0,
+    '9 consecutive non-technical words (<10 floor) must be 0 pts',
+  );
+
+  // Case B: 12 consecutive non-technical words (10–14 patchwriting band) -> -0.5
+  const patchRun = runFullPipeline(
+    [
+      { text: 'Introduction', isHeading: true },
+      'Researchers showed that prolonged dietary deprivation rapidly reshaped cellular energy balance across developing brain regions in the cohort (Adams and Lee, 2023).',
+      { text: 'Bibliography', isHeading: true },
+      VALID_REF('Adams', 2023),
+    ],
+    { verifications: makeVerified('ref-1') },
+  );
+  assert.equal(
+    patchRun.baseline.deductionSummary.find((r) => r.id === 'academic_integrity').points,
+    0.5,
+    '10–14 consecutive non-technical words (patchwriting) must deduct -0.5',
+  );
+
+  // Case C: 15+ consecutive non-technical words (verbatim copying) -> -2.0 (0/2 Voice & Originality)
+  const verbatimRun = runFullPipeline(
+    [
+      { text: 'Introduction', isHeading: true },
+      'Furthermore, seasonal shifts in community foraging habits strongly predicted winter survival across northern forest valleys when snow cover lingered past April (Adams and Lee, 2023).',
+      { text: 'Bibliography', isHeading: true },
+      VALID_REF('Adams', 2023),
+    ],
+    { verifications: makeVerified('ref-1') },
+  );
+  assert.equal(
+    verbatimRun.baseline.deductionSummary.find((r) => r.id === 'academic_integrity').points,
+    2,
+    '15+ consecutive non-technical words (verbatim copying) must deduct 0/2 (-2.0)',
+  );
+
+  // Case D: Anti-double-penalty — when the same 15+ word sentence is in quotes, charge ONLY under scientific_quotations, NOT again under academic_integrity!
+  const quotedRun = runFullPipeline(
+    [
+      { text: 'Introduction', isHeading: true },
+      'The authors wrote, "Furthermore, seasonal shifts in community foraging habits strongly predicted winter survival across northern forest valleys when snow cover lingered past April" (Adams and Lee, 2023).',
+      { text: 'Bibliography', isHeading: true },
+      VALID_REF('Adams', 2023),
+    ],
+    { verifications: makeVerified('ref-1') },
+  );
+  assert.equal(quotedRun.baseline.deductionSummary.find((r) => r.id === 'scientific_quotations').points, 0.5);
+  assert.equal(
+    quotedRun.baseline.deductionSummary.find((r) => r.id === 'academic_integrity').points,
+    0,
+    'Already-flagged scientific quote must NOT be double-penalized as unquoted copying',
+  );
+
+  // Case E: Turnitin report raw similarity % is extracted as informational only (0 pts auto-penalty)
+  const turnitinPlan = planPdfPages([
+    { hasImage: false, textChars: 80, text: 'Paper by Sam Park Submission ID: 9876543 Word count: 2200' },
+    { hasImage: true, textChars: 5, text: '1' },
+    { hasImage: false, textChars: 120, text: 'ORIGINALITY REPORT 34% SIMILARITY INDEX 30% PUBLICATIONS' },
+  ]);
+  assert.equal(turnitinPlan.isTurnitinReport, true);
+  assert.equal(turnitinPlan.turnitinSimilarityPct, 34);
+  assert.deepEqual(turnitinPlan.paperPages, [1]);
+});
+

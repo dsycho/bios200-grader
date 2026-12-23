@@ -82,6 +82,25 @@ export default function ForensicsSignalsTab({ student }) {
 
   return (
     <div className="space-y-4">
+      {meta.isTurnitinReport && (
+        <div className="rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] p-3 text-xs text-[#1E3A8A] space-y-1">
+          <div className="flex items-center justify-between gap-2 font-bold">
+            <span className="inline-flex items-center gap-1.5">
+              <Info className="w-3.5 h-3.5" />
+              Turnitin Report — Context Over Raw % (0 pts Auto-Penalty)
+            </span>
+            {meta.turnitinSimilarityPct !== null && meta.turnitinSimilarityPct !== undefined && (
+              <span className="px-2 py-0.5 rounded-full bg-white border border-[#93C5FD] text-[10.5px] font-mono-code">
+                Raw Index: {meta.turnitinSimilarityPct}% (info only)
+              </span>
+            )}
+          </div>
+          <p className="text-[11px] leading-relaxed text-[#1E40AF]">
+            Turnitin cover/report pages were stripped automatically. Raw similarity % never triggers a deduction; copying is judged strictly by consecutive non-technical words (excluding bibliographies, permitted Scripture quotes, and technical/statistical terms): &lt;10 words = 0 pts, 10–14 words = -0.5, 15+ words = 0/2 Voice &amp; Originality (-1.5 to -2.0 in Body).
+          </p>
+        </div>
+      )}
+
       {/* NEW: AI Involvement & Extent Assessment (Evidence-Based 4-Tier Breakdown — No Fake %) */}
       <div className="rounded-xl border border-[#E3E0D7] bg-white overflow-hidden">
         <div className={`px-3.5 py-3 border-b flex items-center justify-between gap-2 ${priorityTheme.bg}`}>

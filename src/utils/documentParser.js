@@ -736,15 +736,18 @@ export function pageHasImage(opList, OPS) {
 export function planPdfPages(pages = []) {
   const allText = pages.map((p) => p.text || '').join('\n');
   const isTurnitinReport = /\bSubmission ID:\s*\d/i.test(allText) && /ORIGINALITY REPORT|SIMILARITY INDEX/i.test(allText);
+  let turnitinSimilarityPct = null;
   let paperPages = pages.map((_, i) => i);
   if (isTurnitinReport) {
+    const pctMatch = allText.match(/(\d{1,3})\s*%\s*SIMILARITY\s+INDEX/i);
+    if (pctMatch) turnitinSimilarityPct = parseInt(pctMatch[1], 10);
     const reportStart = pages.findIndex((p) => /ORIGINALITY REPORT/i.test(p.text || ''));
     paperPages = paperPages.filter(
       (i) => !/\bSubmission ID:\s*\d/i.test(pages[i].text || '') && (reportStart < 0 || i < reportStart),
     );
   }
   const picturePages = paperPages.filter((i) => pages[i].hasImage && pages[i].textChars < 200);
-  return { isTurnitinReport, paperPages, picturePages };
+  return { isTurnitinReport, turnitinSimilarityPct, paperPages, picturePages };
 }
 
 /** The message for a PDF whose pages are pictures that could not be read. */
@@ -802,7 +805,7 @@ export async function parsePdfFile(file, { onProgress } = {}) {
     pageStats.push({ hasImage, text, textChars: text.replace(/\s+/g, '').length });
   }
 
-  const { isTurnitinReport, paperPages, picturePages } = planPdfPages(pageStats);
+  const { isTurnitinReport, turnitinSimilarityPct, paperPages, picturePages } = planPdfPages(pageStats);
   if (picturePages.length > 0) {
     let read;
     try {
@@ -848,6 +851,7 @@ export async function parsePdfFile(file, { onProgress } = {}) {
       pageCount: paperPages.length,
       hasXmlInspection: false,
       isTurnitinReport,
+      turnitinSimilarityPct, // Informational only — raw % never triggers a deduction
       // 'ocr' when some pages were read from their pictures: spelling, punctuation and quote marks may be misread
       textSource: picturePages.length > 0 ? 'ocr' : 'text',
       ocrPageCount: picturePages.length,

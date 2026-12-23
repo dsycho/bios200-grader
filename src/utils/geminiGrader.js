@@ -10,7 +10,7 @@
 
 import { BIOS200_RUBRIC, TOTAL_RUBRIC_POINTS, getLetterGrade } from '../data/rubric.js';
 import { VERIFICATION_STATUS } from './sourceVerifier.js';
-import { SCRIPTURE_BOOK_REGEX } from './complianceAndForensics.js';
+import { SCRIPTURE_BOOK_REGEX, scanAbstractWordSpans } from './complianceAndForensics.js';
 import { scanProveLanguage } from './writingConsistency.js';
 import {
   describeInTextErrors,
@@ -494,6 +494,71 @@ export function computeDeterministicBaseline(
       pts,
       `${layer1.split.manuscriptWordCount.toLocaleString()} words (${deficit.toLocaleString()} short of ${config.minWords.toLocaleString()} min).`,
     );
+  }
+
+  // --- Category 1 (Deterministic): Contextual Word-Span Originality vs. Fetched Abstracts ---
+  // Excludes bibliographies, permitted Scripture quotes, already-flagged scientific quotes, technical/statistical terms, and generic boilerplate.
+  // <10 consecutive non-technical words = 0 pts; 10–14 (patchwriting) = -0.5; 15+ (verbatim) = 0/2 Voice & Originality (or -2.0 in Body).
+  const abstractOverlapFindings = scanAbstractWordSpans(
+    layer1.split.manuscriptParagraphs || [],
+    layer1.sectionCheck.paragraphSections || {},
+    layer1.quotes || {},
+    refs,
+    verifications || {},
+  );
+  if (abstractOverlapFindings.length > 0) {
+    // Cap per section at that section's Scientific Voice & Originality criterion max (4 in Body, 2 elsewhere)
+    const sectionVoiceBudget = { abstract: 2, introduction: 2, body: 4, discussion: 2, faith_science: 2 };
+    const sectionUsed = {};
+    const sectionItems = {};
+    let totalIntegrityPts = 0;
+
+    for (const f of abstractOverlapFindings) {
+      const secId = inferRubricSectionId(f.section, 'body');
+      const maxForSec = sectionVoiceBudget[secId] ?? 2;
+      const used = sectionUsed[secId] || 0;
+      const applied = roundHalf(Math.min(f.deduction, Math.max(0, maxForSec - used)));
+      sectionUsed[secId] = roundHalf(used + applied);
+      totalIntegrityPts = roundHalf(totalIntegrityPts + applied);
+      if (!sectionItems[secId]) sectionItems[secId] = [];
+      sectionItems[secId].push({ ...f, applied });
+
+      const label = f.severity === 'verbatim' ? 'Verbatim copying' : 'Patchwriting';
+      addError('academic_integrity', {
+        location: `${f.section} (Paragraph ${f.paragraphIndex + 1})`,
+        original: `"${f.passage}"`,
+        explanation: `${label} (${f.nonTechnicalWords} consecutive non-technical words matching ${f.sourceLabel} abstract; excludes technical/statistical terms and Scripture).${applied < f.deduction ? ' (Capped at section Voice & Originality maximum.)' : ''}`,
+        correction: 'Rewrite the idea completely in original scientific prose and cite the source without reproducing source phrasing.',
+        deduction: applied,
+      });
+    }
+
+    if (totalIntegrityPts > 0) {
+      const verbatimCount = abstractOverlapFindings.filter((f) => f.severity === 'verbatim').length;
+      const patchCount = abstractOverlapFindings.filter((f) => f.severity === 'patchwriting').length;
+      addSummaryDeduction(
+        'academic_integrity',
+        totalIntegrityPts,
+        [
+          verbatimCount ? `${verbatimCount} verbatim copied span(s) (15+ non-technical words)` : '',
+          patchCount ? `${patchCount} patchwriting span(s) (10–14 non-technical words)` : '',
+        ]
+          .filter(Boolean)
+          .join(', ') + '.',
+      );
+
+      for (const [secId, items] of Object.entries(sectionItems)) {
+        const secPts = sectionUsed[secId] || 0;
+        if (secPts <= 0) continue;
+        const maxWords = Math.max(...items.map((x) => x.nonTechnicalWords));
+        addSectionReason(
+          secId,
+          'Originality / copying',
+          secPts,
+          `${items.length} unquoted span(s) matching source abstract (up to ${maxWords} consecutive non-technical words).`,
+        );
+      }
+    }
   }
 
   // --- Category 2: Scientific Quotations (Biblical quotes permitted in Faith & Science!) ---
@@ -1199,13 +1264,22 @@ export function computeDeterministicBaseline(
     errorsByCategory,
     deductionSummary,
     deductionBreakdown,
-    academicIntegrityFindings: layer1.quotes.scientificQuotes.map((q) => ({
-      type: 'Scientific Direct Quote',
-      passage: q.quote,
-      source: q.associatedSource || 'Cited scientific source',
-      section: q.section,
-      explanation: 'Direct quotation from scientific source material; paraphrasing is required (Biblical quotes permitted in Faith & Science only).',
-    })),
+    academicIntegrityFindings: [
+      ...abstractOverlapFindings.map((f) => ({
+        type: f.severity === 'verbatim' ? 'Confirmed Copying (15+ non-technical words)' : 'Insufficient Paraphrasing / Patchwriting (10–14 words)',
+        passage: f.passage,
+        source: f.sourceLabel,
+        section: f.section,
+        explanation: `${f.nonTechnicalWords} consecutive non-technical words match the fetched abstract of ${f.sourceLabel} (after excluding bibliographies, Scripture quotes, and technical/statistical boilerplate).`,
+      })),
+      ...layer1.quotes.scientificQuotes.map((q) => ({
+        type: 'Scientific Direct Quote',
+        passage: q.quote,
+        source: q.associatedSource || 'Cited scientific source',
+        section: q.section,
+        explanation: 'Direct quotation from scientific source material; paraphrasing is required (Biblical quotes permitted in Faith & Science only).',
+      })),
+    ],
     scientificAccuracyFindings: proveFindings.map((f) => ({
       claimPassage: f.excerpt,
       citedSource: f.location,
@@ -1272,15 +1346,27 @@ export function buildGeminiGradingPrompt(
         layer1.quotes?.permittedBiblicalQuotes || [],
       );
 
+  const abstractOverlapFindings = scanAbstractWordSpans(
+    layer1.split.manuscriptParagraphs || [],
+    layer1.sectionCheck.paragraphSections || {},
+    layer1.quotes || {},
+    layer2.references || [],
+    verifications || {},
+  );
+
   const wcSummary = writingConsistency
     ? [
         `Misspelled Author Surnames (${writingConsistency.spellingErrors.filter((e) => (e.deduction || 0) > 0).length}): ${writingConsistency.spellingErrors.filter((e) => (e.deduction || 0) > 0).slice(0, 8).map((e) => `${e.location}: "${e.original}" -> "${e.correction}"`).join(' ; ') || 'None'}`,
         `Acronym/Abbreviation Errors (${writingConsistency.acronymErrors.filter((e) => (e.deduction || 0) > 0).length}): ${writingConsistency.acronymErrors.filter((e) => (e.deduction || 0) > 0).slice(0, 8).map((e) => `${e.location}: ${e.explanation}`).join(' ; ') || 'None'}`,
         `Deducted Writing Consistency Issues (${writingConsistency.consistencyErrors.filter((e) => (e.deduction || 0) > 0).length}): ${writingConsistency.consistencyErrors.filter((e) => (e.deduction || 0) > 0).slice(0, 8).map((e) => `${e.location}: ${e.explanation}`).join(' ; ') || 'None'}`,
         `Overstated "prove"/"proved"/"proven" Occurrences (${proveFindings.length}): ${proveFindings.slice(0, 6).map((f) => `${f.location}: "${f.word}"`).join(' ; ') || 'None'}`,
+        `Abstract Word-Span Overlaps >=10 Non-Technical Words (${abstractOverlapFindings.length}): ${abstractOverlapFindings.slice(0, 6).map((f) => `${f.section} (Paragraph ${f.paragraphIndex + 1}) vs ${f.sourceLabel}: ${f.nonTechnicalWords} words (${f.severity})`).join(' ; ') || 'None'}`,
         `et al. Italicization Consistency: ${writingConsistency.etAlItalics?.checked ? (writingConsistency.etAlItalics.isAlternating ? 'ALTERNATES (DEDUCT -1.0)' : 'Consistent (NO DEDUCTION)') : 'Not inspectable from plain text'}`,
       ].join('\n- ')
-    : `Overstated "prove"/"proved"/"proven" Occurrences (${proveFindings.length}): ${proveFindings.slice(0, 6).map((f) => `${f.location}: "${f.word}"`).join(' ; ') || 'None'}`;
+    : [
+        `Overstated "prove"/"proved"/"proven" Occurrences (${proveFindings.length}): ${proveFindings.slice(0, 6).map((f) => `${f.location}: "${f.word}"`).join(' ; ') || 'None'}`,
+        `Abstract Word-Span Overlaps >=10 Non-Technical Words (${abstractOverlapFindings.length}): ${abstractOverlapFindings.slice(0, 6).map((f) => `${f.section} (Paragraph ${f.paragraphIndex + 1}) vs ${f.sourceLabel}: ${f.nonTechnicalWords} words (${f.severity})`).join(' ; ') || 'None'}`,
+      ].join('\n- ');
 
   const trulyUnused = layer2.crossCheck.trulyUnusedReferences ?? layer2.crossCheck.unusedReferences;
   const trulyOrphans = layer2.crossCheck.trulyOrphanCitations ?? layer2.crossCheck.orphanCitations;
@@ -1300,11 +1386,12 @@ LOCKED BIOS 200 CLASS GRADING STANDARD & PHILOSOPHY:
    - Require detailed Study -> Result -> Meaning depth for ONLY at least 2 primary research articles per body theme (4 total). Extra primary articles beyond 2 per theme receive 0 pts depth penalty.
    - Factual, biological, or methodological accuracy errors still deduct on any cited claim.
 4. Introduction Extrapolation: Extrapolating from a source's Introduction/Background is allowed (0 pts, comment-only scope note).
-5. Originality / Copying (10-Word Floor) & Scientific Direct Quotes:
-   - Exclude bibliographies, Scripture quotes, standard technical/statistical terms, and generic biology definitions.
-   - <10 consecutive non-technical words: 0 pts.
-   - 10–14 consecutive non-technical words (patchwriting): -0.5.
-   - 15+ consecutive non-technical words (copied sentence): 0/2 Voice & Originality (or -1.5 to -2.0 in Body).
+5. Turnitin / Word-Similarity & Originality (Contextual 10-Word Floor, Context Over Raw %) & Scientific Direct Quotes:
+   - Exclusions first: Set aside bibliographies, permitted Scripture quotes (in Faith & Science), standard technical/statistical terms, and generic biology definitions or boilerplate before judging copying.
+   - <10 consecutive non-technical words: 0 pts (incidental overlap or coaching note).
+   - 10–14 consecutive non-technical words (patchwriting): -0.5 (light deduction).
+   - 15+ consecutive non-technical words (verbatim sentence/passage copying): 0/2 on Scientific Voice & Originality (or -1.5 to -2.0 in Body sections, depending on severity/attribution).
+   - Context over raw %: A higher raw Turnitin similarity index caused by reference lists, DOIs, or Scripture does NOT automatically trigger a penalty; conversely, a low overall percentage can still trigger a deduction if there is a clear, unquoted verbatim sentence or patchwriting span.
    - Scientific direct quotes (Biblical quotes in Faith & Science are EXEMPT): -0.5 for 1 quoted source, -1.0 flat for 2+ distinct quoted sources, -2.0 for extended/disruptive block quotes.
 6. Scientific Accuracy & Overstated "prove" Language:
    - Compare student claims against fetched abstracts. Flag unsupported claims, incorrect attribution, misinterpreted results, correlation-as-causation errors, overgeneralization from animal/cell studies to humans, and biological mechanism errors. State what the student wrote, what the original source reported, and how to correct it.

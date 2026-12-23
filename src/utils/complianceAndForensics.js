@@ -454,3 +454,214 @@ export function runLayer1Analysis(paper, config, manualSplitIndex = null) {
     forensics,
   };
 }
+
+// Standard technical/statistical tokens and generic biology boilerplate excluded from the consecutive non-technical word count
+const TECHNICAL_STAT_TOKENS = new Set([
+  'p', 'ci', 'sd', 'se', 'sem', 'n', 'r', 'f', 't', 'z', 'df', 'or', 'hr', 'rr', 'smd', 'md', 'iqr', 'anova',
+  'mg', 'kg', 'ml', 'ul', 'um', 'nm', 'mm', 'cm', 'mmol', 'umol', 'kcal', 'bmi', 'dna', 'rna', 'mrna', 'pcr', 'qpcr',
+  'elisa', 'western', 'blot', 'scfa', 'scfas', 'cns', 'ens', 'bbb', 'hpa', 'bdnf', 'tnf', 'il', 'ifn', 'nf', 'lps',
+  'apoe', 'apoe3', 'apoe4', 'tlr2', 'tlr4', 'hdac', 'ros', 'gf', 'spf', 'ad', 'pd', 'ppd', 'pcos', 'asd', 'ms', 'tbi',
+  'microglia', 'microglial', 'cytokine', 'cytokines', 'macrophage', 'macrophages', 'neuroinflammation',
+  'neuroinflammatory', 'microbiota', 'microbiome', 'metabolite', 'metabolites', 'acetate', 'butyrate', 'propionate',
+  'amyloid', 'tau', 'tauopathy', 'cortisol', 'serotonin', 'dopamine', 'insulin', 'glucose', 'hippocampus', 'hippocampal',
+  'synaptic', 'mitochondrial', 'epigenetic', 'homeostasis', 'dysbiosis', 'commensal', 'prebiotic', 'probiotic',
+  'statistically', 'significant', 'significance', 'confidence', 'interval', 'intervals', 'randomized', 'randomised',
+  'controlled', 'trial', 'trials', 'placebo', 'double-blind', 'double', 'blind', 'meta-analysis', 'meta', 'analysis',
+  'systematic', 'cohort', 'cross-sectional', 'longitudinal', 'observational', 'retrospective', 'prospective',
+  'baseline', 'control', 'intervention', 'participants', 'subjects', 'patients', 'rodent', 'rodents', 'murine', 'mice',
+  'in', 'vitro', 'vivo', 'ex', 'et', 'al', 'versus', 'vs', 'mean', 'median', 'standard', 'deviation', 'error', 'odds',
+  'hazard', 'risk', 'ratio', 'variance', 'correlation', 'regression', 'multivariate', 'univariate', 'parametric',
+]);
+
+const GENERIC_BOILERPLATE_PHRASES = [
+  /\bshort[-\s]chain fatty acids?\b/gi,
+  /\bblood[-\s]brain barrier\b/gi,
+  /\bcentral nervous system\b/gi,
+  /\bhypothalamic[-\s]pituitary[-\s]adrenal(?:\s+axis)?\b/gi,
+  /\bbrain[-\s]derived neurotrophic factor\b/gi,
+  /\bgut[-\s]brain axis\b/gi,
+  /\bmicrobiota[-\s]gut[-\s]brain axis\b/gi,
+  /\brandomi[sz]ed controlled trials?\b/gi,
+  /\bsystematic review and meta[-\s]analysis\b/gi,
+  /\bstatistically significant(?:ly)?\b/gi,
+  /\b\d+%\s*confidence intervals?\b/gi,
+  /\bstandard deviations?\b/gi,
+  /\bbody mass index\b/gi,
+  /\bpostpartum depression\b/gi,
+  /\balzheimer['’]?s disease\b/gi,
+  /\bparkinson['’]?s disease\b/gi,
+  /\bpolycystic ovar(?:ian|y) syndrome\b/gi,
+  /\bdouble[-\s]blind\s+placebo[-\s]controlled\b/gi,
+  /\bin\s+(?:vitro|vivo)\b/gi,
+];
+
+function isTechnicalOrStatWord(normWord) {
+  if (!normWord) return true;
+  if (/^\d+(?:[.,:/%-]\d+)*%?$/.test(normWord)) return true; // numbers, percentages, p-values
+  if (TECHNICAL_STAT_TOKENS.has(normWord)) return true;
+  return false;
+}
+
+function tokenizeForOverlap(text, excludeSpans = []) {
+  // Mask out excluded spans (Scripture quotes, already-flagged scientific quotes) & parenthetical citations
+  const chars = [...text];
+  for (const sp of excludeSpans) {
+    const start = Math.max(0, sp.startOffset ?? 0);
+    const end = Math.min(chars.length, sp.endOffset ?? 0);
+    for (let i = start; i < end; i += 1) chars[i] = ' ';
+  }
+  const masked = chars
+    .join('')
+    .replace(/\([^)]*(?:19|20)\d{2}[a-z]?[^)]*\)/g, (m) => ' '.repeat(m.length));
+
+  // Mark generic biology/statistical boilerplate character positions
+  const boilerplateMask = new Uint8Array(masked.length);
+  for (const re of GENERIC_BOILERPLATE_PHRASES) {
+    re.lastIndex = 0;
+    let bm;
+    while ((bm = re.exec(masked)) !== null) {
+      for (let i = bm.index; i < bm.index + bm[0].length; i += 1) boilerplateMask[i] = 1;
+    }
+  }
+
+  const tokens = [];
+  const wordRe = /[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*/g;
+  let m;
+  while ((m = wordRe.exec(masked)) !== null) {
+    const raw = m[0];
+    const norm = raw.toLowerCase().replace(/^['’-]+|['’-]+$/g, '');
+    if (!norm) continue;
+    const isBoilerplate = boilerplateMask[m.index] === 1;
+    tokens.push({
+      raw,
+      norm,
+      start: m.index,
+      end: m.index + raw.length,
+      isTechnical: isBoilerplate || isTechnicalOrStatWord(norm),
+    });
+  }
+  return tokens;
+}
+
+/**
+ * Deterministic BIOS 200 contextual word-span originality scanner against fetched CrossRef/OpenAlex abstracts.
+ * - Excludes bibliographies, headers, permitted Scripture quotes, already-flagged scientific quotes (anti-double-penalty),
+ *   standard technical/statistical terms, and generic biology boilerplate.
+ * - < 10 consecutive non-technical words: 0 pts (incidental overlap, not deducted).
+ * - 10–14 consecutive non-technical words (patchwriting): -0.5.
+ * - 15+ consecutive non-technical words (verbatim copying): 0/2 on Voice & Originality (or -2.0 in Body).
+ */
+export function scanAbstractWordSpans(
+  manuscriptParagraphs = [],
+  paragraphSections = {},
+  quotes = {},
+  references = [],
+  verifications = {},
+) {
+  const abstractSources = [];
+  for (const ref of references || []) {
+    const v = verifications?.[ref.id];
+    const abs = v?.abstract;
+    if (!abs || typeof abs !== 'string' || abs.length < 60) continue;
+    const absTokens = tokenizeForOverlap(abs);
+    if (absTokens.length < 10) continue;
+
+    // Build 5-gram seed index for fast, exact maximal contiguous match search
+    const index = new Map();
+    for (let i = 0; i <= absTokens.length - 5; i += 1) {
+      const key = `${absTokens[i].norm}|${absTokens[i + 1].norm}|${absTokens[i + 2].norm}|${absTokens[i + 3].norm}|${absTokens[i + 4].norm}`;
+      if (!index.has(key)) index.set(key, []);
+      index.get(key).push(i);
+    }
+
+    abstractSources.push({
+      refId: ref.id,
+      sourceLabel: `${ref.firstAuthorLast || ref.id} (${ref.year || 'n.d.'})`,
+      tokens: absTokens,
+      index,
+    });
+  }
+
+  if (abstractSources.length === 0) return [];
+
+  const quotesByPara = new Map();
+  for (const q of [...(quotes?.permittedBiblicalQuotes || []), ...(quotes?.scientificQuotes || [])]) {
+    if (!quotesByPara.has(q.paragraphIndex)) quotesByPara.set(q.paragraphIndex, []);
+    quotesByPara.get(q.paragraphIndex).push(q);
+  }
+
+  const findings = [];
+
+  for (const para of manuscriptParagraphs) {
+    const section = paragraphSections[para.index] || 'body';
+    if (section === 'header' || section === 'bibliography' || para.isHeading) continue;
+
+    const paraTokens = tokenizeForOverlap(para.text, quotesByPara.get(para.index) || []);
+    if (paraTokens.length < 10) continue;
+
+    const paraMatches = [];
+
+    for (const src of abstractSources) {
+      let i = 0;
+      while (i <= paraTokens.length - 5) {
+        const key = `${paraTokens[i].norm}|${paraTokens[i + 1].norm}|${paraTokens[i + 2].norm}|${paraTokens[i + 3].norm}|${paraTokens[i + 4].norm}`;
+        const hits = src.index.get(key);
+        if (!hits) {
+          i += 1;
+          continue;
+        }
+
+        let bestLen = 0;
+        for (const startAbs of hits) {
+          let len = 5;
+          while (
+            i + len < paraTokens.length &&
+            startAbs + len < src.tokens.length &&
+            paraTokens[i + len].norm === src.tokens[startAbs + len].norm
+          ) {
+            len += 1;
+          }
+          if (len > bestLen) bestLen = len;
+        }
+
+        if (bestLen >= 10) {
+          const spanTokens = paraTokens.slice(i, i + bestLen);
+          const nonTechnicalCount = spanTokens.filter((t) => !t.isTechnical).length;
+          if (nonTechnicalCount >= 10) {
+            const startChar = spanTokens[0].start;
+            const endChar = spanTokens[spanTokens.length - 1].end;
+            const severity = nonTechnicalCount >= 15 ? 'verbatim' : 'patchwriting';
+            paraMatches.push({
+              paragraphIndex: para.index,
+              section,
+              sourceRefId: src.refId,
+              sourceLabel: src.sourceLabel,
+              totalMatchedWords: bestLen,
+              nonTechnicalWords: nonTechnicalCount,
+              startOffset: startChar,
+              endOffset: endChar,
+              passage: para.text.slice(startChar, endChar).trim(),
+              severity,
+              deduction: severity === 'verbatim' ? 2.0 : 0.5,
+            });
+          }
+          i += bestLen;
+        } else {
+          i += 1;
+        }
+      }
+    }
+
+    // Deduplicate overlapping matches within the same paragraph (keep longest non-technical span)
+    paraMatches.sort((a, b) => b.nonTechnicalWords - a.nonTechnicalWords || a.startOffset - b.startOffset);
+    const kept = [];
+    for (const m of paraMatches) {
+      const overlaps = kept.some((k) => m.startOffset < k.endOffset && m.endOffset > k.startOffset);
+      if (!overlaps) kept.push(m);
+    }
+    findings.push(...kept);
+  }
+
+  return findings;
+}
+
