@@ -87,7 +87,8 @@ export const LOCKED_GRADING_STANDARD = Object.freeze({
     nonPeerReviewedDeduction: 2.0,
     clearlyOutOfDateDeduction: 1.0,
     borderlineRecencyGraceYears: 1,
-    requireAndBeforeFinalAuthor: true,
+    // Pechenik reference lists separate every author with commas: no "and" or "&" before the last one is required
+    requireAndBeforeFinalAuthor: false,
     allowMissingIssueForArticleNumberOrVolumeOnly: true,
     antiDoubleCountingYearMismatch: true,
     antiDoubleCountingAuthorTypo: true,

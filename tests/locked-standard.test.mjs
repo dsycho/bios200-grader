@@ -346,7 +346,7 @@ test('7. Source authenticity (-2.0 fabricated) and borderline >10-yr recency (0 
   assert.equal(verifiedRun.baseline.deductionSummary.find((r) => r.id === 'reference_authenticity').points, 3);
 });
 
-test('8. Bibliography 6b: requires "and" before final author, waives consistent full journal names, flags capitalized species epithets', () => {
+test('8. Bibliography 6b: authors separated by commas only (no "and" required), waives consistent full journal names, flags capitalized species epithets', () => {
   // Consistent full multi-word journals + proper "and" -> 0 pts!
   const consistentFull = runFullPipeline([
     { text: 'Body', isHeading: true },
@@ -361,18 +361,18 @@ test('8. Bibliography 6b: requires "and" before final author, waives consistent 
     'Consistent full multi-word journal titles must be waived (0 pts)',
   );
 
-  // Missing "and" + capitalized species epithet (Vibrio Harveyi) -> flagged!
+  // Comma-only author list is correct Pechenik; the capitalized species epithet (Vibrio Harveyi) is flagged
   const flawedBib = runFullPipeline([
     { text: 'Body', isHeading: true },
     'Quorum sensing in Vibrio Harveyi was examined (Adams and Lee, 2023).',
     { text: 'Bibliography', isHeading: true },
     'Adams, A.B., Lee, C.D. 2023. Quorum sensing pathways in Vibrio Harveyi biofilms. Sci. Rep. 14(2): 100-110. https://doi.org/10.1038/s41598-2023-001',
   ]);
-  assert.ok(flawedBib.l2.references[0].errors.some((e) => /Missing "and" before the final author/i.test(e)));
+  assert.ok(!flawedBib.l2.references[0].errors.some((e) => /Missing "and" before the final author/i.test(e)));
   assert.ok(flawedBib.l2.references[0].errors.some((e) => /Species epithet capitalized in "Vibrio Harveyi"/i.test(e)));
   assert.ok(flawedBib.l2.bioNamingErrors.some((e) => e.rule === 'capitalized_species_epithet' && e.term === 'Vibrio Harveyi'));
-  // Bib 6b: missing "and" (-0.5) + capitalized species epithet (-0.5) = -1.0; writing consistency binomial (-0.5)
-  assert.equal(flawedBib.baseline.deductionSummary.find((r) => r.id === 'pechenik_bibliography').points, 1);
+  // Bib 6b: capitalized species epithet (-0.5); writing consistency binomial (-0.5)
+  assert.equal(flawedBib.baseline.deductionSummary.find((r) => r.id === 'pechenik_bibliography').points, 0.5);
   assert.equal(flawedBib.baseline.deductionSummary.find((r) => r.id === 'writing_consistency').points, 0.5);
 });
 

@@ -329,6 +329,11 @@ export function classifyVerificationResult(
   }
 
   const coauthorDiscrepancy = findCoauthorDiscrepancy(ref, record);
+  // The paper exists (found by its title), but the DOI given doesn't open anything
+  const brokenLinkDiscrepancy =
+    !doiRecord && ref.doi && doiNotFound
+      ? `The DOI link doesn't open the article: ${ref.doi} does not exist${record.doi ? `; the article's DOI is ${record.doi}` : ''}.`
+      : null;
 
   // Distinguish: DOI resolved to a completely different paper OR major conflicts -> Metadata Mismatch / Partially Fabricated
   const majorTitleConflict = sim < 0.45;
@@ -406,6 +411,7 @@ export function classifyVerificationResult(
       isWithinRecency: false,
       isBorderlineRecency,
       coauthorDiscrepancy,
+      brokenLinkDiscrepancy,
       isPeerReviewed: record.isPeerReviewed,
       inferredArticleKind: record.inferredArticleKind,
     };
@@ -421,6 +427,7 @@ export function classifyVerificationResult(
     isWithinRecency: true,
     isPeerReviewed: record.isPeerReviewed !== false,
     coauthorDiscrepancy,
+    brokenLinkDiscrepancy,
     inferredArticleKind: record.inferredArticleKind,
   };
 }
