@@ -46,6 +46,8 @@ export function inTextErrorKind(err) {
   if (/Missing publication year/i.test(m)) return 'no year';
   if (/Missing comma before publication year/i.test(m)) return 'no comma before year';
   if (/Missing period after "et al\."/i.test(m)) return '"et al" without period';
+  if (/Misspelled "et al\." as "at al\."/i.test(m)) return '"at al." instead of "et al."';
+  if (/Incorrect capitalization in "et al\."/i.test(m)) return '"et al." capitalized';
   if (/period after "et"/i.test(m)) return '"et." with a period';
   if (/comma before "et al\."/i.test(m)) return 'comma before "et al."';
   if (/"&"/.test(m)) return '"&" instead of "and"';

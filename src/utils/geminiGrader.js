@@ -138,10 +138,10 @@ function distributeCappedSectionReasons(
 }
 
 /**
- * The same kind of mistake made several times counts once: -1 for the kind, -0.5 for a one-off mistake.
- * Returns each error's deduction (charged on its first occurrence) and a note, plus the total.
+ * The same kind of mistake made several times counts once: -1 for the kind, -0.5 for a one-off mistake
+ * (or kindMax[kind] when a kind is capped flat, e.g. systemic missing comma before year = -0.5 flat).
  */
-function chargeRepeatsOnce(errors, kindOf) {
+function chargeRepeatsOnce(errors, kindOf, kindMax = {}) {
   const counts = {};
   for (const err of errors) {
     const kind = kindOf(err);
@@ -153,16 +153,16 @@ function chargeRepeatsOnce(errors, kindOf) {
     const repeats = counts[kind];
     const first = !charged.has(kind);
     charged.add(kind);
+    const systemicPts = kindMax[kind] ?? 1;
     if (repeats === 1) return { deduction: 0.5, note: '' };
     return first
-      ? { deduction: 1, note: ` (Same mistake ${repeats} times; counted once.)` }
+      ? { deduction: systemicPts, note: ` (Same mistake ${repeats} times; counted once.)` }
       : { deduction: 0, note: ' (Repeat; already counted.)' };
   });
-  const kinds = Object.values(counts);
   return {
     perError,
-    total: kinds.reduce((sum, n) => sum + (n > 1 ? 1 : 0.5), 0),
-    repeatedKinds: kinds.filter((n) => n > 1).length,
+    total: Object.entries(counts).reduce((sum, [kind, n]) => sum + (n > 1 ? (kindMax[kind] ?? 1) : 0.5), 0),
+    repeatedKinds: Object.values(counts).filter((n) => n > 1).length,
   };
 }
 
@@ -190,9 +190,11 @@ function suggestInTextCorrection(err) {
   if (err.suggestedCorrection) return err.suggestedCorrection;
   const txt = err.citationText || '';
   if (/&/.test(txt)) return txt.replace(/&/g, 'and');
+  if (/\bat\.?\s+al\.?/i.test(txt)) return txt.replace(/\bat\.?\s+al\.?/gi, 'et al.');
+  if (/\b(?:Et\.?\s+al\.?|et\.?\s+Al\.?|ET\.?\s+AL\.?)/.test(txt)) return txt.replace(/\b[Ee][Tt]\.?\s+[Aa][Ll]\.?/g, 'et al.');
   if (/\bet\.?\s+al\b(?!\.)/i.test(txt)) return txt.replace(/\bet\.?\s+al\b/gi, 'et al.');
   if (/\bet\.\s+al\.?/i.test(txt)) return txt.replace(/\bet\.\s+al\.?/gi, 'et al.');
-  if (/,\s*et\s+al\.?/i.test(txt)) return txt.replace(/,\s*et\s+al\.?/gi, ' et al.');
+  if (/,\s*[ae]t\.?\s+al\.?/i.test(txt)) return txt.replace(/,\s*[ae]t\.?\s+al\.?/gi, ' et al.');
   if (/Missing comma before publication year/i.test(err.message)) {
     return txt.replace(/\s+((?:19|20)\d{2}[a-z]?)/, ', $1');
   }
@@ -672,8 +674,11 @@ export function computeDeterministicBaseline(
   // --- Category 3: Pechenik In-Text Citation Errors + Year Mismatches (Body Citation Mechanics) ---
   let bodyCitationPtsUsed = 0;
   if (layer2.inTextErrors.length > 0) {
-    // The same citation mistake repeated through the paper counts once (-1); a one-off mistake is -0.5
-    const inTextCharges = chargeRepeatsOnce(layer2.inTextErrors, inTextErrorKind);
+    // The same citation mistake repeated through the paper counts once (-1 systemic, -0.5 isolated;
+    // systemic missing comma before year is capped at -0.5 flat).
+    const inTextCharges = chargeRepeatsOnce(layer2.inTextErrors, inTextErrorKind, {
+      'no comma before year': 0.5,
+    });
     layer2.inTextErrors.forEach((err, i) => {
       addError('pechenik_intext', {
         location: `${err.section} (Paragraph ${err.paragraphIndex + 1})`,
@@ -688,7 +693,7 @@ export function computeDeterministicBaseline(
     addSummaryDeduction(
       'pechenik_intext',
       inTextPts,
-      `${layer2.inTextErrors.length} in-text Pechenik formatting/placement error(s)${inTextCharges.repeatedKinds > 0 ? `; ${inTextCharges.repeatedKinds} repeated mistake(s) counted once at -1 each` : ''}.`,
+      `${layer2.inTextErrors.length} in-text Pechenik formatting/placement error(s)${inTextCharges.repeatedKinds > 0 ? `; ${inTextCharges.repeatedKinds} repeated mistake(s) counted once` : ''}.`,
     );
     addSectionReason(
       'body',
@@ -1000,8 +1005,12 @@ export function computeDeterministicBaseline(
   for (const e of wc.spellingErrors) addError('spelling_typos', e);
   const deductedSpelling = wc.spellingErrors.filter((e) => (e.deduction || 0) > 0);
   if (deductedSpelling.length > 0) {
-    const pts = Math.min(3, roundHalf(deductedSpelling.reduce((s, e) => s + e.deduction, 0)));
-    addSummaryDeduction('spelling_typos', pts, `${deductedSpelling.length} misspelled author surname(s) (-0.5 each).`);
+    const pts = deductedSpelling.length >= 2 ? 1.0 : 0.5;
+    addSummaryDeduction(
+      'spelling_typos',
+      pts,
+      `${deductedSpelling.length} misspelled author surname(s) (${pts === 1 ? '-1.0 flat systemic' : '-0.5 isolated'}).`,
+    );
     distributeCappedSectionReasons(
       deductedSpelling,
       pts,

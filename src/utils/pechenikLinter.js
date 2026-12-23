@@ -314,8 +314,8 @@ export function lintInTextCitations(manuscriptParagraphs, paragraphSections, kno
     };
 
     // Also detect narrative citations like "Dhar et al. (2026)", "Bassett and Zueli (2000)", "Wykoff (2002)",
-    // including possessives ("Morozova et al.’s (2024) study")
-    const narrativeRegex = /(?<!\p{L})(\p{Lu}[\p{L}'’-]+(?:\s+(?:and|&)\s+\p{Lu}[\p{L}'’-]+|\s*,?\s*et\.?\s+al\.?)?)(['’]s)?\s*\(((?:19|20)\d{2}[a-z]?)\)/gu;
+    // including possessives ("Morozova et al.’s (2024) study") and malformed "et. Al" / "at. al"
+    const narrativeRegex = /(?<!\p{L})(\p{Lu}[\p{L}'’-]+(?:\s+(?:and|&)\s+\p{Lu}[\p{L}'’-]+|\s*,?\s*[ae]t\.?\s+al\.?)?)(['’]s)?\s*\(((?:19|20)\d{2}[a-z]?)\)/gui;
     let nMatch;
     while ((nMatch = narrativeRegex.exec(para.text)) !== null) {
       let authPart = nMatch[1].trim();
@@ -330,7 +330,7 @@ export function lintInTextCitations(manuscriptParagraphs, paragraphSections, kno
         continue;
       }
       // Require either "et al", "and", "&", or a plausible surname followed by a verb/clause (avoid parenthetical years mid-title)
-      const isMultiNarrative = /\bet\.?\s+al\.?|\b(?:and|&)\b/i.test(authPart);
+      const isMultiNarrative = /\b[ae]t\.?\s+al\.?|\b(?:and|&)\b/i.test(authPart);
       if (!isMultiNarrative && !isPossessive) {
         const afterParen = para.text.slice(nMatch.index + nMatch[0].length, nMatch.index + nMatch[0].length + 40);
         if (!/^\s*(?:found|reported|showed|demonstrated|examined|investigated|explored|analyzed|observed|concluded|noted|suggested|identified|tested|evaluated|compared|measured|assessed|conducted|described|argued|stated|revealed|indicated|proposed|highlighted|reviewed|discovered|confirmed|look|looks|analyze|analyzes|demonstrate|demonstrates|investigate|investigates|explore|explores|examine|examines|report|reports|show|shows)/i.test(afterParen)) {
@@ -342,18 +342,24 @@ export function lintInTextCitations(manuscriptParagraphs, paragraphSections, kno
       if (/&/.test(authPart)) {
         segErrors.push('Use "and" instead of "&" in narrative two-author citations (e.g., "Bassett and Zueli (2000)").');
       }
-      if (/\bet\.?\s+al\b(?!\.)/i.test(authPart)) {
+      if (/\bat\.?\s+al\.?/i.test(authPart)) {
+        segErrors.push('Misspelled "et al." as "at al." in narrative citation — format as "et al.".');
+      } else if (/\b(?:Et\.?\s+al\.?|et\.?\s+Al\.?|ET\.?\s+AL\.?)/.test(authPart)) {
+        segErrors.push('Incorrect capitalization in "et al." in narrative citation — always use lowercase "et al.".');
+      } else if (/\bet\.\s+al\.?/i.test(authPart)) {
+        segErrors.push('Do not place a period after "et" — format as "et al.".');
+      } else if (/\bet\s+al\b(?!\.)/i.test(authPart)) {
         segErrors.push('Missing period after "et al." in narrative citation.');
       }
-      if (/,\s*et\s+al\.?/i.test(authPart)) {
+      if (/,\s*[ae]t\.?\s+al\.?/i.test(authPart)) {
         segErrors.push('Do not place a comma before "et al." in narrative citation.');
       }
 
-      const isEtAl = /\bet\.?\s+al\.?/i.test(authPart);
+      const isEtAl = /\b[ae]t\.?\s+al\.?/i.test(authPart);
       let firstAuthor = '';
       let secondAuthor = null;
       if (isEtAl) {
-        firstAuthor = authPart.replace(/\s*,?\s*et\.?\s+al\.?$/i, '').trim();
+        firstAuthor = authPart.replace(/\s*,?\s*[ae]t\.?\s+al\.?$/i, '').trim();
       } else {
         const twoM = authPart.match(/^(\p{Lu}[\p{L}'’-]+)\s+(?:and|&)\s+(\p{Lu}[\p{L}'’-]+)$/u);
         if (twoM) {
@@ -445,11 +451,11 @@ export function lintInTextCitations(manuscriptParagraphs, paragraphSections, kno
 
     // Parenthetical citations with no year, e.g. "(Atieh et al)"; a bare surname counts only if it is in the bibliography
     const noYearRegex =
-      /\(\s*(\p{Lu}[\p{L}'’-]*\p{Ll}[\p{L}'’-]*(?:\s+\p{Lu}[\p{L}'’-]*\p{Ll}[\p{L}'’-]*)?)(\s*,?\s*et\.?\s+al\.?|\s+(?:and|&)\s+\p{Lu}[\p{L}'’-]+)?\s*\)/gu;
+      /\(\s*(\p{Lu}[\p{L}'’-]*\p{Ll}[\p{L}'’-]*(?:\s+\p{Lu}[\p{L}'’-]*\p{Ll}[\p{L}'’-]*)?)(\s*,?\s*[ae]t\.?\s+al\.?|\s+(?:and|&)\s+\p{Lu}[\p{L}'’-]+)?\s*\)/gui;
     let yMatch;
     while ((yMatch = noYearRegex.exec(para.text)) !== null) {
       const surname = yMatch[1].trim();
-      const isEtAl = /et\.?\s+al/i.test(yMatch[2] || '');
+      const isEtAl = /[ae]t\.?\s+al/i.test(yMatch[2] || '');
       if (skipWord(surname) || SCRIPTURE_CITATION_REGEX.test(`${surname} 1`)) continue;
       if (!isEtAl && !knownAuthorNorms.has(normalizeAuthorLast(surname))) continue;
       const secondAuthor = !isEtAl && yMatch[2] ? yMatch[2].replace(/^\s+(?:and|&)\s+/, '').trim() : null;
@@ -527,14 +533,20 @@ export function lintInTextCitations(manuscriptParagraphs, paragraphSections, kno
           segErrors.push('Use "and" instead of "&" in Pechenik two-author in-text citations (e.g., "(Bassett and Zueli, 2000)").');
         }
 
-        // Check missing period after "et al" or stray period after "et."
-        if (/\bet\.?\s+al\b(?!\.)/i.test(seg)) {
-          segErrors.push('Missing period after "et al." — must be formatted as "(Last et al., Year)".');
+        // Check et al. punctuation, spelling, and capitalization slips ("et al", "et. al", "et. Al", "at. al")
+        if (/\bat\.?\s+al\.?/i.test(seg)) {
+          segErrors.push('Misspelled "et al." as "at al." — must be formatted as "(Last et al., Year)".');
+        } else if (/\b(?:Et\.?\s+al\.?|et\.?\s+Al\.?|ET\.?\s+AL\.?)/.test(seg)) {
+          segErrors.push('Incorrect capitalization in "et al." — always use lowercase "(Last et al., Year)".');
+        } else {
+          if (/\bet\.?\s+al\b(?!\.)/i.test(seg)) {
+            segErrors.push('Missing period after "et al." — must be formatted as "(Last et al., Year)".');
+          }
+          if (/\bet\.\s+al\.?/i.test(seg)) {
+            segErrors.push('Do not place a period after "et" — format as "et al.".');
+          }
         }
-        if (/\bet\.\s+al\.?/i.test(seg)) {
-          segErrors.push('Do not place a period after "et" — format as "et al.".');
-        }
-        if (/,\s*et\s+al\.?/i.test(seg)) {
+        if (/,\s*[ae]t\.?\s+al\.?/i.test(seg)) {
           segErrors.push('Do not place a comma before "et al." — format as "(Last et al., Year)".');
         }
 
@@ -554,12 +566,12 @@ export function lintInTextCitations(manuscriptParagraphs, paragraphSections, kno
           .replace(/^(?:e\.g\.|see|cf\.)\s*,?\s*/i, '')
           .trim();
 
-        const isEtAl = /\bet\.?\s+al\.?/i.test(cleanedForParse);
+        const isEtAl = /\b[ae]t\.?\s+al\.?/i.test(cleanedForParse);
         let firstAuthor = '';
         let secondAuthor = null;
 
         if (isEtAl) {
-          const mEt = cleanedForParse.match(/^([A-Z][A-Za-z'’-]+(?:\s+[A-Z][A-Za-z'’-]+)?)\s*,?\s*et\.?\s+al/i);
+          const mEt = cleanedForParse.match(/^([A-Z][A-Za-z'’-]+(?:\s+[A-Z][A-Za-z'’-]+)?)\s*,?\s*[ae]t\.?\s+al/i);
           firstAuthor = mEt ? mEt[1].trim() : cleanedForParse.split(/[\s,]+/)[0];
         } else {
           const twoAuth = cleanedForParse.match(/^([A-Z][A-Za-z'’-]+)\s+(?:and|&)\s+([A-Z][A-Za-z'’-]+)/);

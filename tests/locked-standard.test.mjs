@@ -575,3 +575,48 @@ test('12. Contextual Turnitin / word-similarity rule: exclusions, <10 = 0, 10–
   assert.deepEqual(turnitinPlan.paperPages, [1]);
 });
 
+test('13. In-text Pechenik nuances: systemic missing comma = -0.5 flat, et. Al / at. al slips caught, author mismatches capped at -1.0', () => {
+  // Systemic missing comma before year across 3 citations -> -0.5 flat
+  const commaRun = runFullPipeline([
+    { text: 'Body', isHeading: true },
+    'Microbial metabolites shifted signaling (Adams and Lee 2023). Fiber increased diversity (Baker and Lee 2024). Cytokines declined (Clark and Lee 2025).',
+    { text: 'Bibliography', isHeading: true },
+    VALID_REF('Adams', 2023, 'Sci. Rep.', 'Title one', '001'),
+    VALID_REF('Baker', 2024, 'Sci. Rep.', 'Title two', '002'),
+    VALID_REF('Clark', 2025, 'Sci. Rep.', 'Title three', '003'),
+  ]);
+  assert.equal(
+    commaRun.baseline.deductionSummary.find((r) => r.id === 'pechenik_intext').points,
+    0.5,
+    'Systemic missing comma before year must be capped at -0.5 flat',
+  );
+
+  // "et. Al" and "at. al" slips caught while still matching lead authors (zero cascading false unused/orphan)
+  const etAlSlipRun = runFullPipeline([
+    { text: 'Body', isHeading: true },
+    'One cohort reported metabolic shifts (Adams et. Al, 2023). Another trial noted lower markers (Baker at. al, 2024).',
+    { text: 'Bibliography', isHeading: true },
+    'Adams, A.B., Patel, K., and Lee, C.D. 2023. Metabolic shifts in cohorts. Sci. Rep. 14(2): 100-110. https://doi.org/10.1038/s41598-2023-001',
+    'Baker, C.D., Patel, K., and Lee, C.D. 2024. Inflammatory markers in cohorts. Sci. Rep. 15(2): 200-210. https://doi.org/10.1038/s41598-2024-002',
+  ]);
+  assert.ok(etAlSlipRun.l2.inTextErrors.some((e) => /Incorrect capitalization in "et al\."/i.test(e.message)));
+  assert.ok(etAlSlipRun.l2.inTextErrors.some((e) => /Misspelled "et al\." as "at al\."/i.test(e.message)));
+  assert.equal(etAlSlipRun.l2.crossCheck.trulyUnusedReferences.length, 0);
+  assert.equal(etAlSlipRun.l2.crossCheck.trulyOrphanCitations.length, 0);
+  assert.equal(etAlSlipRun.baseline.sourceCounts.eligiblePeerReviewed, 2);
+
+  // 3 distinct misspelled author surnames -> capped cleanly at -1.0 flat systemic, all 3 still counted in eligiblePeerReviewed!
+  const authorTypoRun = runFullPipeline([
+    { text: 'Body', isHeading: true },
+    'Outcomes shifted (Abrirami et al., 2023; Hendrson et al., 2024; Morozva et al., 2025).',
+    { text: 'Bibliography', isHeading: true },
+    'Abhirami, R., Patel, K., and Lee, C.D. 2023. Study one. Sci. Rep. 14(2): 100-110. https://doi.org/10.1038/s41598-2023-001',
+    'Henderson, R., Patel, K., and Lee, C.D. 2024. Study two. Sci. Rep. 15(2): 200-210. https://doi.org/10.1038/s41598-2024-002',
+    'Morozova, E., Patel, K., and Lee, C.D. 2025. Study three. Sci. Rep. 16(2): 300-310. https://doi.org/10.1038/s41598-2025-003',
+  ]);
+  assert.equal(authorTypoRun.baseline.deductionSummary.find((r) => r.id === 'spelling_typos').points, 1);
+  assert.equal(authorTypoRun.baseline.deductionSummary.find((r) => r.id === 'unused_missing_refs').points, 0);
+  assert.equal(authorTypoRun.baseline.sourceCounts.eligiblePeerReviewed, 3);
+});
+
+
