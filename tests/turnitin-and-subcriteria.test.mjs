@@ -14,7 +14,7 @@ import {
   upscaleRgba,
 } from '../src/utils/pageOcr.js';
 import { runLayer1Analysis } from '../src/utils/complianceAndForensics.js';
-import { runLayer2Analysis } from '../src/utils/pechenikLinter.js';
+import { runLayer2Analysis, cleanReferenceText } from '../src/utils/pechenikLinter.js';
 import { runWritingConsistencyAnalysis } from '../src/utils/writingConsistency.js';
 import { runStylometryAnalysis } from '../src/utils/stylometry.js';
 import { computeDeterministicBaseline } from '../src/utils/geminiGrader.js';
@@ -356,4 +356,43 @@ test('After Verify All: a duplicate-DOI entry whose authors don’t match the DO
   assert.ok(categories.includes('Unused / missing / duplicate refs'));
   assert.ok(!categories.includes('Source authenticity & recency'), 'not charged a second time as mismatched');
   assert.equal(baseline.sourceCounts.eligiblePeerReviewed, 2, 'Adams and Baker count; the copy does not');
+});
+
+test('Times-cited tags, OCR-damaged DOIs, and volume-only publishers are read as the student wrote them', () => {
+  assert.equal(cleanReferenceText('Soil Biol. 12: 20-31. https://doi.org/10.1000/test.0002 (3x)'), 'Soil Biol. 12: 20-31. https://doi.org/10.1000/test.0002');
+  assert.equal(cleanReferenceText('x. https://doi.org/10.1016/;.soil.2023.01.004 (1×)'), 'x. https://doi.org/10.1016/j.soil.2023.01.004');
+  assert.equal(cleanReferenceText('x. https://doi.org/10.1111/fung. 40417 (1x)'), 'x. https://doi.org/10.1111/fung.40417');
+
+  const refs = [
+    'Adams, R., Baker, T., and Ng, L. 2023. Soil fungi under drought. Plant ecology and evolution. 208: 14-27. https://doi.org/10.1016/;.pee.2023.04.011 (1x)',
+    'Baker, T., and Ng, L. 2024. Fungal networks in dry soils. Soil biology and biochemistry. 21(4). 310-322. https://doi.org/10.1000/test.0002 (2x)',
+    'Cole, P., and Diaz, M. 2024. Roots in drought. Forest science and ecology. 30(2): 77-90. https://doi.org/10.1000/test. 0003 (1x)',
+  ];
+  const paras = paperWith('Fungi move water between trees (Adams et al., 2023; Baker and Ng, 2024; Cole and Diaz, 2024).');
+  paras.splice(paras.length - REFS.length, REFS.length, ...refs.map((text) => ({ text })));
+  const { l2 } = gradePaper(paras);
+  const [a, b, c] = l2.references;
+  assert.deepEqual([a.volume, a.pages, a.doi], ['208', '14-27', '10.1016/j.pee.2023.04.011']);
+  assert.deepEqual([b.volume, b.issue, b.pages], ['21', '4', '310-322'], 'a colon read as a period is still volume(issue): pages');
+  assert.equal(c.doi, '10.1000/test.0003');
+  const all = l2.references.flatMap((r) => r.errors).join(' | ');
+  assert.doesNotMatch(all, /Missing volume|Missing issue|unabbreviated/, all);
+});
+
+test('A malformed "et al." in running text is caught ("Walker et. al tested…")', () => {
+  const { baseline } = gradePaper(
+    paperWith('Fungi move water between trees (Baker and Ng, 2024). Our review asks how.', 'Adams et. al measured water flow in fungal networks (Adams et al., 2023).'),
+  );
+  const cm = baseline.rubricScores.find((s) => s.sectionId === 'body').subCriteria.find((c) => c.id === 'body_citations');
+  assert.equal(cm.earnedPoints, 3.5);
+  assert.match(cm.reasons[0].explanation, /Adams et\. al → Adams et al\./);
+});
+
+test('When CrossRef cannot be reached, sources are not counted as ineligible', () => {
+  const paras = paperWith('Fungi move water between trees (Adams et al., 2023; Baker and Ng, 2024).');
+  const failed = { status: 'Unverifiable (Manual Check Needed)', lookupFailed: true, summary: 'Could not complete live lookup (network).' };
+  const without = gradePaper(paras).baseline;
+  const offline = gradePaper(paras, {}, { 'ref-1': failed, 'ref-2': failed }).baseline;
+  assert.equal(offline.sourceCounts.eligiblePeerReviewed, without.sourceCounts.eligiblePeerReviewed);
+  assert.equal(offline.totalScore, without.totalScore);
 });

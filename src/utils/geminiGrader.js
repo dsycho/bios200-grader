@@ -472,6 +472,8 @@ export function computeDeterministicBaseline(
     Boolean(borderlineGrace > 0 && yr && yr < cutoffYear && yr >= cutoffYear - borderlineGrace);
   const isClearlyOutOfDateYear = (yr) => Boolean(yr && yr < cutoffYear - borderlineGrace);
   const hasRunVerification = Object.keys(verifications || {}).length > 0;
+  // Article types are known from verification only for lookups that reached the services
+  const hasReachedVerification = Object.values(verifications || {}).some((v) => v && !v.lookupFailed);
 
   let verifiedCount = 0;
   let outOfDateCount = 0;
@@ -537,7 +539,8 @@ export function computeDeterministicBaseline(
     if (citedCount === 0 && !citedViaPair) return false;
     const v = verifications?.[r.id];
     const effYear = v?.verifiedRecord?.year || r.year;
-    if (hasRunVerification) {
+    // A lookup that failed for network reasons is treated as not yet verified, never as an ineligible source
+    if (hasRunVerification && !v?.lookupFailed) {
       if (v?.status === VERIFICATION_STATUS.VERIFIED) return true;
       if (
         v?.status === VERIFICATION_STATUS.OUT_OF_DATE &&
@@ -1284,7 +1287,7 @@ export function computeDeterministicBaseline(
   }
 
   // Highlight colors that can't be matched to primary/review leave the primary count to the instructor
-  const primaryCountKnown = hasRunVerification || (layer2.hasExplicitTypeDistinction && !layer2.highlightTypesUnresolved);
+  const primaryCountKnown = hasReachedVerification || (layer2.hasExplicitTypeDistinction && !layer2.highlightTypesUnresolved);
   if (eligiblePrimaryCited < config.minPrimary && refs.length > 0 && primaryCountKnown) {
     addError('missing_requirements', {
       location: 'Bibliography Primary Research Count',
